@@ -1392,7 +1392,7 @@ static void drawPlayerRow(int y, int idx, bool sel, bool highlightWolves) {
     bx += 7;
   }
   if (save.guardIdx == idx) {
-    d.setTextColor(TFT_SKY, bg);
+    d.setTextColor(COL_SKY, bg);
     d.setCursor(bx, y + 3);
     d.print("D");
     bx += 7;
@@ -1781,7 +1781,7 @@ static void drawNight() {
 
       d.setCursor(108, y + 3);
       if (st.isPrep) {
-        d.setTextColor(done ? TFT_DARKGREY : TFT_GOLD, bg);
+        d.setTextColor(done ? TFT_DARKGREY : COL_GOLD, bg);
         d.print(fitStr(roleOwnersString(rId, true), 20));
       } else if (aliveCnt == 0) {
         d.setTextColor(TFT_ORANGE, bg);
