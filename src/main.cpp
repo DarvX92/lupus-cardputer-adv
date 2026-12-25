@@ -18,16 +18,16 @@ static constexpr size_t MAX_CUSTOM = 8;
 static constexpr size_t NAME_LEN = 16;   // 15 caratteri + '\0'
 static constexpr size_t TOKEN_LEN = 9;   // 8 hex + '\0'
 static constexpr uint32_t SAVE_MAGIC = 0x4C555031UL;
-static constexpr uint16_t SAVE_VERSION = 1;
+static constexpr uint16_t SAVE_VERSION = 2;
 static constexpr int DEFAULT_DAY_TIMER_SEC = 180; // 3 minuti
 
 static constexpr uint16_t COL_HDR_SETUP = 0x096B;
 static constexpr uint16_t COL_HDR_LOBBY = 0x03E8;
 static constexpr uint16_t COL_HDR_NIGHT = 0x10B2;
-static constexpr uint16_t COL_HDR_DAWN  = 0x9280;
 static constexpr uint16_t COL_HDR_DAY   = 0x6280;
 static constexpr uint16_t COL_HDR_ALERT = 0x8800;
 static constexpr uint16_t COL_SELECT    = 0x1B8F;
+static constexpr uint16_t COL_INFO_BAR  = 0x10A2;
 
 // ===================== ENUM E STRUCT =====================
 enum RoleId : uint8_t {
@@ -57,10 +57,8 @@ enum AppState : uint8_t {
   ST_LOBBY,
   ST_ADD_PLAYER,
   ST_NIGHT,
-  ST_DAWN,
-  ST_HUNTER,
   ST_DAY,
-  ST_CONFIRM_LYNCH,
+  ST_CONFIRM_KILL,
   ST_PLAYERS,
   ST_GAMEOVER
 };
@@ -77,6 +75,7 @@ enum OptItem : int {
   OI_TIMEOUT,
   OI_ROT,
   OI_LED,
+  OI_WIFI,
   OI_PLAYERS,
   OI_TO_LOBBY,
   OI_TO_SETUP,
@@ -122,9 +121,7 @@ struct SaveState {
   uint8_t phase;
   uint8_t assigned;
   uint8_t winner;
-  uint8_t dawnProcessed;
-  uint8_t hunterPending;
-  uint8_t pad0;
+  uint8_t wifiEnabled;
 
   uint8_t lupiCount;
   uint8_t veggenteCount;
@@ -136,12 +133,8 @@ struct SaveState {
   uint16_t nightNum;
   uint16_t dayNum;
 
-  int8_t protectedIdx;
-  int8_t prevProtectedIdx;
-  int8_t wolfTargetIdx;
-  int8_t dawnVictimIdx;
-  int8_t lastLynchIdx;
-  int8_t nightStepIdx;
+  uint32_t nightCheckedMask; // bit i = ruolo i chiamato stanotte
+  int8_t lastKillIdx;
 
   // Opzioni persistenti
   int8_t brightPct;
@@ -165,36 +158,33 @@ bool apRunning = false;
 bool optOpen = false;
 int optIdx = 0;
 int optScroll = 0;
-int optConfirmAction = -1; // evita reset accidentali
-AppState prevPhaseBeforePlayers = ST_DAY;
+int optConfirmAction = -1;
+AppState prevPhaseBeforePlayers = ST_NIGHT;
+AppState prevPhaseBeforeKill = ST_DAY;
 
-// Cursori e UI dinamica
+// Cursori UI
 int setupIdx = 0;
 int setupScroll = 0;
 int lobbyIdx = 0;
 int lobbyScroll = 0;
 int nightSelIdx = 0;
 int nightSelScroll = 0;
-bool seerResultShown = false;
-int seerCheckedIdx = -1;
-int hunterSelIdx = 0;
-int hunterScroll = 0;
 int daySelIdx = 0;
 int dayScroll = 0;
-int lynchTargetIdx = -1;
+int killTargetIdx = -1;
 int playersIdx = 0;
 int playersScroll = 0;
 int gameOverScroll = 0;
 bool gameOverShowRoles = false;
 
-// Inserimento testo (ruolo custom / giocatore manuale)
+// Inserimento testo
 String editName = "";
 uint8_t addRoleField = 0; // 0=nome, 1=quando, 2=fazione, 3=qta
 uint8_t addRoleWake = W_EVERY;
 uint8_t addRoleFaction = F_VILLAGE;
 uint8_t addRoleCount = 1;
 
-// Lista dinamica step notturni
+// Scaletta dinamica notturna
 std::vector<uint8_t> nightSteps;
 
 // Timer giorno
@@ -202,11 +192,12 @@ int dayTimerSec = DEFAULT_DAY_TIMER_SEC;
 bool dayTimerRunning = false;
 unsigned long lastTimerTickMs = 0;
 
-// Schermo / batteria
+// Schermo / batteria / Wi-Fi
 bool screenOff = false;
 unsigned long lastActivityMs = 0;
-unsigned long lastBattCheckMs = 0;
+unsigned long lastRefreshMs = 0;
 int lastBatt = -2;
+int lastStations = -1;
 String flashMsg = "";
 unsigned long flashMsgUntilMs = 0;
 
@@ -233,15 +224,15 @@ input{width:100%;padding:13px 14px;font-size:1.05rem;border-radius:12px;border:1
 input:focus{outline:none;border-color:#38bdf8}
 button{width:100%;padding:13px;font-size:1rem;font-weight:700;border:none;border-radius:12px;background:#2563eb;color:#fff;cursor:pointer;margin-top:6px}
 button.sec{background:#334155;color:#e2e8f0;font-weight:600;margin-top:10px}
-button.warn{background:#b91c1c}
 .icon{width:104px;height:104px;margin:8px auto 14px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#0f172a;border:2px solid #334155}
 .role-name{font-size:1.7rem;font-weight:800;margin:6px 0}
 .badge{display:inline-block;padding:4px 12px;border-radius:999px;font-size:.78rem;font-weight:700;letter-spacing:.6px;margin-bottom:12px}
 .b-vil{background:#14532d;color:#86efac}
 .b-lup{background:#7f1d1d;color:#fca5a5}
 .b-neu{background:#713f12;color:#fde047}
-.desc{font-size:.94rem;color:#cbd5e1;line-height:1.4;margin-bottom:14px}
-.note{font-size:.8rem;color:#94a3b8;margin-top:14px;line-height:1.35}
+.desc{font-size:.94rem;color:#cbd5e1;line-height:1.4;margin-bottom:12px}
+.tip{font-size:.82rem;color:#bae6fd;background:#0c4a6e;border:1px solid #0284c7;border-radius:10px;padding:10px 12px;margin-top:12px;line-height:1.35}
+.note{font-size:.78rem;color:#94a3b8;margin-top:10px;line-height:1.35}
 .err{color:#fca5a5;font-size:.9rem;margin-top:10px;min-height:18px}
 .hide{display:none}
 .spinner{width:34px;height:34px;border:3px solid #334155;border-top-color:#38bdf8;border-radius:50%;margin:14px auto;animation:spin 1s linear infinite}
@@ -278,8 +269,8 @@ button.warn{background:#b91c1c}
     </div>
     <div id="role-cover" class="cover hide">Carta nascosta<br><small>Tocca "Mostra carta" per rivederla</small></div>
     <button class="sec" id="btn-toggle">Nascondi carta</button>
-    <button class="sec" id="btn-refresh">Aggiorna stato</button>
-    <p class="note">La carta resta salvata su questo telefono.<br>Se siete in pi&ugrave; di 15 puoi anche scollegarti dal Wi-Fi dopo averla letta.</p>
+    <div class="tip">Carta salvata su questo telefono!<br>Ora puoi scollegarti dal Wi-Fi per riavere Internet (tieni aperta questa scheda o fai uno screenshot).</div>
+    <p class="note" id="offline-note"></p>
   </div>
 
   <div id="v-over" class="hide">
@@ -322,24 +313,38 @@ function saveSession(token, gid){
     localStorage.setItem('lupus_gid', String(gid));
   } catch(e){}
 }
+function saveRoleCache(d){
+  try { localStorage.setItem('lupus_role_cache', JSON.stringify(d)); } catch(e){}
+}
+function getRoleCache(){
+  try {
+    var raw = localStorage.getItem('lupus_role_cache');
+    return raw ? JSON.parse(raw) : null;
+  } catch(e){ return null; }
+}
+function clearRoleCache(){
+  try { localStorage.removeItem('lupus_role_cache'); } catch(e){}
+}
 function clearSession(){
   try {
     localStorage.removeItem('lupus_token');
     localStorage.removeItem('lupus_gid');
+    localStorage.removeItem('lupus_role_cache');
   } catch(e){}
 }
 function getToken(){
   try { return localStorage.getItem('lupus_token') || ''; } catch(e){ return ''; }
 }
 
-function renderRole(d){
-  $('role-player').textContent = d.name + (d.alive ? '' : ' (ELIMINATO)');
+function renderRole(d, offline){
+  $('role-player').textContent = d.name;
   $('role-icon').innerHTML = ICONS[d.icon] || ICONS.custom;
   $('role-title').textContent = d.role;
   var b = $('role-badge');
   b.className = 'badge ' + (d.faction === 1 ? 'b-lup' : (d.faction === 2 ? 'b-neu' : 'b-vil'));
   b.textContent = d.faction === 1 ? 'FAZIONE LUPI' : (d.faction === 2 ? 'NEUTRO' : 'FAZIONE VILLAGGIO');
   $('role-desc').textContent = d.desc || '';
+  $('offline-note').textContent = offline ? 'Modalita offline: stai vedendo la carta salvata.' : '';
   showView('v-role');
 }
 
@@ -365,22 +370,31 @@ function checkStatus(){
       }
       saveSession(tok, d.gid);
       if(d.phase === 'LOBBY'){
+        clearRoleCache();
         $('wait-player').textContent = 'Ciao, ' + d.name;
         $('wait-count').textContent = 'Giocatori collegati: ' + d.total;
         showView('v-wait');
         schedulePoll(3000);
       } else if(d.phase === 'GAME'){
         stopPoll();
-        renderRole(d);
+        saveRoleCache(d);
+        renderRole(d, false);
       } else if(d.phase === 'GAMEOVER'){
         stopPoll();
+        clearRoleCache();
         $('over-winner').textContent = d.winner === 1 ? 'Vince il Villaggio!' : 'Vincono i Lupi!';
         $('over-role').textContent = 'Il tuo ruolo era: ' + d.role;
         showView('v-over');
       }
     })
     .catch(function(){
-      schedulePoll(4000);
+      var cached = getRoleCache();
+      if(cached){
+        stopPoll();
+        renderRole(cached, true);
+      } else {
+        schedulePoll(4000);
+      }
     });
 }
 
@@ -402,6 +416,7 @@ $('btn-join').onclick = function(){
       return;
     }
     saveSession(d.token, d.gid);
+    clearRoleCache();
     covered = false;
     $('role-body').classList.remove('hide');
     $('role-cover').classList.add('hide');
@@ -429,7 +444,6 @@ $('btn-toggle').onclick = function(){
   $('btn-toggle').textContent = covered ? 'Mostra carta' : 'Nascondi carta';
 };
 
-$('btn-refresh').onclick = checkStatus;
 $('btn-over-refresh').onclick = checkStatus;
 $('inp-name').addEventListener('keydown', function(e){
   if(e.key === 'Enter') $('btn-join').click();
@@ -454,7 +468,7 @@ static void beep(uint16_t freq, uint16_t durMs) {
   M5Cardputer.Speaker.tone(freq, durMs);
 }
 
-static void showFlash(const char* msg, uint32_t ms = 1600) {
+static void showFlash(const char* msg, uint32_t ms = 1800) {
   flashMsg = msg;
   flashMsgUntilMs = millis() + ms;
 }
@@ -468,6 +482,7 @@ static void initDefaultSave() {
   save.phase = ST_SETUP;
   save.assigned = 0;
   save.winner = WIN_NONE;
+  save.wifiEnabled = 1;
   save.lupiCount = 2;
   save.veggenteCount = 1;
   save.guardiaCount = 1;
@@ -476,12 +491,8 @@ static void initDefaultSave() {
   save.playerCount = 0;
   save.nightNum = 1;
   save.dayNum = 1;
-  save.protectedIdx = -1;
-  save.prevProtectedIdx = -1;
-  save.wolfTargetIdx = -1;
-  save.dawnVictimIdx = -1;
-  save.lastLynchIdx = -1;
-  save.nightStepIdx = 0;
+  save.nightCheckedMask = 0;
+  save.lastKillIdx = -1;
   save.brightPct = 50;
   save.volPct = 60;
   save.timeoutIdx = 4; // 2m default per Master
@@ -521,19 +532,19 @@ static void updateLed() {
     neopixelWrite(LED_PIN, 0, 0, 0);
     return;
   }
-  switch (save.phase) {
+  uint8_t p = save.phase;
+  if (p == ST_PLAYERS) p = prevPhaseBeforePlayers;
+  switch (p) {
     case ST_LOBBY:
-      neopixelWrite(LED_PIN, 0, 35, 0); // verde: lobby aperta
+      neopixelWrite(LED_PIN, 0, 35, 0); // verde: lobby
       break;
     case ST_NIGHT:
       neopixelWrite(LED_PIN, 0, 0, 42); // blu: notte
       break;
-    case ST_DAWN:
-    case ST_HUNTER:
-      neopixelWrite(LED_PIN, 45, 0, 0); // rosso: alba / sparo
+    case ST_CONFIRM_KILL:
+      neopixelWrite(LED_PIN, 45, 0, 0); // rosso: eliminazione
       break;
     case ST_DAY:
-    case ST_CONFIRM_LYNCH:
       neopixelWrite(LED_PIN, 38, 30, 0); // giallo: giorno
       break;
     case ST_GAMEOVER:
@@ -586,29 +597,16 @@ static uint8_t getRoleFaction(uint8_t id) {
   }
 }
 
-static uint8_t getRoleWake(uint8_t id) {
-  switch (id) {
-    case ROLE_LUPO:
-    case ROLE_VEGGENTE:
-    case ROLE_GUARDIA:    return W_EVERY;
-    case ROLE_VILLICO:
-    case ROLE_CACCIATORE: return W_PASSIVE;
-    default:
-      if (isCustomRole(id)) return save.customRoles[id - ROLE_CUSTOM_BASE].wake;
-      return W_PASSIVE;
-  }
-}
-
 static const char* getRoleDesc(uint8_t id) {
   switch (id) {
     case ROLE_VILLICO:
       return "Nessun potere notturno. Discuti di giorno e aiuta a scoprire i Lupi.";
     case ROLE_LUPO:
-      return "Ogni notte ti svegli col branco e scegli una vittima da eliminare.";
+      return "Ogni notte ti svegli col branco e indicate insieme una vittima al Master.";
     case ROLE_VEGGENTE:
-      return "Ogni notte puoi indicare un giocatore al Master per sapere se e' un Lupo.";
+      return "Ogni notte indichi un giocatore al Master per sapere se e' un Lupo.";
     case ROLE_GUARDIA:
-      return "Ogni notte proteggi un giocatore (non lo stesso per due notti di fila).";
+      return "Ogni notte indichi un giocatore da proteggere (di solito non due volte di fila).";
     case ROLE_CACCIATORE:
       return "Se vieni eliminato o linciato, puoi eliminare subito un altro giocatore.";
     default:
@@ -672,12 +670,17 @@ static int countAliveRole(uint8_t roleId) {
   return c;
 }
 
-static std::vector<int> getAliveIndices() {
-  std::vector<int> v;
+static String roleOwnersString(uint8_t roleId, bool markDead) {
+  String out = "";
   for (uint8_t i = 0; i < save.playerCount; ++i) {
-    if (save.players[i].alive) v.push_back((int)i);
+    if (save.players[i].roleId == roleId) {
+      if (out.length() > 0) out += ", ";
+      out += save.players[i].name;
+      if (markDead && !save.players[i].alive) out += "(M)";
+    }
   }
-  return v;
+  if (out.length() == 0) out = "-";
+  return out;
 }
 
 static Winner checkWinner() {
@@ -734,97 +737,6 @@ static void removeCustomRoleAt(int idx) {
   persistSave();
 }
 
-static void enterDawn();
-static void enterDay();
-static void enterNight(bool resetStep);
-
-static void assignRolesAndStart() {
-  std::vector<uint8_t> deck;
-  for (int i = 0; i < save.lupiCount; ++i) deck.push_back(ROLE_LUPO);
-  for (int i = 0; i < save.veggenteCount; ++i) deck.push_back(ROLE_VEGGENTE);
-  for (int i = 0; i < save.guardiaCount; ++i) deck.push_back(ROLE_GUARDIA);
-  for (int i = 0; i < save.cacciatoreCount; ++i) deck.push_back(ROLE_CACCIATORE);
-  for (uint8_t c = 0; c < save.customCount; ++c) {
-    for (uint8_t q = 0; q < save.customRoles[c].count; ++q) {
-      deck.push_back((uint8_t)(ROLE_CUSTOM_BASE + c));
-    }
-  }
-  while (deck.size() < save.playerCount) {
-    deck.push_back(ROLE_VILLICO);
-  }
-  // Mescolamento Fisher-Yates con RNG hardware
-  for (int i = (int)deck.size() - 1; i > 0; --i) {
-    int j = (int)(esp_random() % (uint32_t)(i + 1));
-    uint8_t tmp = deck[i];
-    deck[i] = deck[j];
-    deck[j] = tmp;
-  }
-  for (uint8_t i = 0; i < save.playerCount; ++i) {
-    save.players[i].roleId = deck[i];
-    save.players[i].alive = 1;
-  }
-
-  save.assigned = 1;
-  save.winner = WIN_NONE;
-  save.nightNum = 1;
-  save.dayNum = 1;
-  save.protectedIdx = -1;
-  save.prevProtectedIdx = -1;
-  save.wolfTargetIdx = -1;
-  save.dawnVictimIdx = -1;
-  save.lastLynchIdx = -1;
-  save.dawnProcessed = 0;
-  save.hunterPending = 0;
-  enterNight(true);
-}
-
-static void enterNight(bool resetStep) {
-  save.phase = ST_NIGHT;
-  save.dawnProcessed = 0;
-  save.hunterPending = 0;
-  save.protectedIdx = -1;
-  save.wolfTargetIdx = -1;
-  save.dawnVictimIdx = -1;
-  seerResultShown = false;
-  seerCheckedIdx = -1;
-  nightSelIdx = 0;
-  nightSelScroll = 0;
-  buildNightSteps();
-  if (resetStep) save.nightStepIdx = 0;
-  if (nightSteps.empty()) {
-    enterDawn();
-    return;
-  }
-  if (save.nightStepIdx >= (int)nightSteps.size()) save.nightStepIdx = 0;
-  persistSave();
-  updateLed();
-}
-
-static void enterDawn() {
-  save.phase = ST_DAWN;
-  if (!save.dawnProcessed) {
-    save.dawnVictimIdx = -1;
-    save.hunterPending = 0;
-    if (save.wolfTargetIdx >= 0 && save.wolfTargetIdx < save.playerCount &&
-        save.players[save.wolfTargetIdx].alive) {
-      if (save.wolfTargetIdx != save.protectedIdx) {
-        save.players[save.wolfTargetIdx].alive = 0;
-        save.dawnVictimIdx = save.wolfTargetIdx;
-        if (save.players[save.wolfTargetIdx].roleId == ROLE_CACCIATORE) {
-          save.hunterPending = 1;
-        }
-        beep(600, 180);
-      } else {
-        beep(1100, 100);
-      }
-    }
-    save.prevProtectedIdx = save.protectedIdx;
-    save.dawnProcessed = 1;
-    persistSave();
-  }
-  updateLed();
-}
-
 static void enterDay() {
   Winner w = checkWinner();
   if (w != WIN_NONE) {
@@ -847,19 +759,62 @@ static void enterDay() {
   updateLed();
 }
 
+static void enterNight() {
+  save.phase = ST_NIGHT;
+  save.nightCheckedMask = 0;
+  nightSelIdx = 0;
+  nightSelScroll = 0;
+  buildNightSteps();
+  if (nightSteps.empty()) {
+    enterDay();
+    return;
+  }
+  persistSave();
+  updateLed();
+}
+
+static void assignRolesAndStart() {
+  std::vector<uint8_t> deck;
+  for (int i = 0; i < save.lupiCount; ++i) deck.push_back(ROLE_LUPO);
+  for (int i = 0; i < save.veggenteCount; ++i) deck.push_back(ROLE_VEGGENTE);
+  for (int i = 0; i < save.guardiaCount; ++i) deck.push_back(ROLE_GUARDIA);
+  for (int i = 0; i < save.cacciatoreCount; ++i) deck.push_back(ROLE_CACCIATORE);
+  for (uint8_t c = 0; c < save.customCount; ++c) {
+    for (uint8_t q = 0; q < save.customRoles[c].count; ++q) {
+      deck.push_back((uint8_t)(ROLE_CUSTOM_BASE + c));
+    }
+  }
+  while (deck.size() < save.playerCount) {
+    deck.push_back(ROLE_VILLICO);
+  }
+  for (int i = (int)deck.size() - 1; i > 0; --i) {
+    int j = (int)(esp_random() % (uint32_t)(i + 1));
+    uint8_t tmp = deck[i];
+    deck[i] = deck[j];
+    deck[j] = tmp;
+  }
+  for (uint8_t i = 0; i < save.playerCount; ++i) {
+    save.players[i].roleId = deck[i];
+    save.players[i].alive = 1;
+  }
+
+  save.assigned = 1;
+  save.winner = WIN_NONE;
+  save.nightNum = 1;
+  save.dayNum = 1;
+  save.lastKillIdx = -1;
+  enterNight();
+}
+
 static void resetToLobbyKeepPlayers() {
   save.phase = ST_LOBBY;
   save.assigned = 0;
   save.winner = WIN_NONE;
-  save.dawnProcessed = 0;
-  save.hunterPending = 0;
+  save.wifiEnabled = 1;
   save.nightNum = 1;
   save.dayNum = 1;
-  save.protectedIdx = -1;
-  save.prevProtectedIdx = -1;
-  save.wolfTargetIdx = -1;
-  save.dawnVictimIdx = -1;
-  save.lastLynchIdx = -1;
+  save.nightCheckedMask = 0;
+  save.lastKillIdx = -1;
   for (uint8_t i = 0; i < save.playerCount; ++i) {
     save.players[i].alive = 1;
   }
@@ -970,8 +925,6 @@ static void handleStatus() {
   j += ph;
   j += "\",\"total\":";
   j += String((int)save.playerCount);
-  j += ",\"alive\":";
-  j += p.alive ? "true" : "false";
   j += ",\"winner\":";
   j += String((int)save.winner);
   j += ",\"name\":\"";
@@ -1025,7 +978,7 @@ static void stopWiFiAP() {
 }
 
 static void syncWiFiForPhase() {
-  if (save.phase == ST_SETUP || save.phase == ST_ADD_ROLE) {
+  if (save.phase == ST_SETUP || save.phase == ST_ADD_ROLE || !save.wifiEnabled) {
     stopWiFiAP();
   } else {
     startWiFiAP();
@@ -1043,7 +996,7 @@ static int readBatteryPct() {
 static void drawRoleIcon(int x, int y, uint8_t roleId) {
   auto& d = M5Cardputer.Display;
   switch (roleId) {
-    case ROLE_LUPO: // Testa di lupo rossa + occhi gialli
+    case ROLE_LUPO:
       d.fillTriangle(x + 1, y + 0, x + 5, y + 5, x + 1, y + 7, TFT_RED);
       d.fillTriangle(x + 12, y + 0, x + 8, y + 5, x + 12, y + 7, TFT_RED);
       d.fillRect(x + 2, y + 5, 10, 6, TFT_RED);
@@ -1051,29 +1004,29 @@ static void drawRoleIcon(int x, int y, uint8_t roleId) {
       d.fillRect(x + 4, y + 7, 2, 2, TFT_YELLOW);
       d.fillRect(x + 8, y + 7, 2, 2, TFT_YELLOW);
       break;
-    case ROLE_VEGGENTE: // Sfera di cristallo ciano
+    case ROLE_VEGGENTE:
       d.fillCircle(x + 7, y + 6, 5, TFT_CYAN);
       d.fillRect(x + 5, y + 3, 2, 2, TFT_WHITE);
       d.fillRect(x + 3, y + 11, 8, 2, TFT_LIGHTGREY);
       break;
-    case ROLE_GUARDIA: // Scudo blu
+    case ROLE_GUARDIA:
       d.fillRect(x + 2, y + 1, 10, 7, TFT_BLUE);
       d.fillTriangle(x + 2, y + 8, x + 11, y + 8, x + 7, y + 13, TFT_BLUE);
       d.drawFastVLine(x + 7, y + 3, 8, TFT_WHITE);
       d.drawFastHLine(x + 4, y + 6, 7, TFT_WHITE);
       break;
-    case ROLE_CACCIATORE: // Mirino arancione
+    case ROLE_CACCIATORE:
       d.drawCircle(x + 7, y + 7, 5, TFT_ORANGE);
       d.drawFastVLine(x + 7, y + 0, 14, TFT_ORANGE);
       d.drawFastHLine(x + 0, y + 7, 14, TFT_ORANGE);
       d.fillRect(x + 6, y + 6, 2, 2, TFT_WHITE);
       break;
-    case ROLE_VILLICO: // Casetta verde
+    case ROLE_VILLICO:
       d.fillTriangle(x + 1, y + 6, x + 7, y + 1, x + 13, y + 6, TFT_GREEN);
       d.fillRect(x + 3, y + 6, 8, 7, TFT_DARKGREEN);
       d.fillRect(x + 6, y + 9, 2, 4, TFT_BLACK);
       break;
-    default: // Stella/diamante giallo per ruoli custom
+    default:
       d.fillTriangle(x + 7, y + 0, x + 2, y + 9, x + 12, y + 9, TFT_YELLOW);
       d.fillTriangle(x + 7, y + 13, x + 2, y + 4, x + 12, y + 4, TFT_YELLOW);
       break;
@@ -1125,8 +1078,38 @@ static void drawScrollbar(int topY, int trackH, int total, int visible, int scro
   d.fillRect(236, thumbY, 2, thumbH, TFT_CYAN);
 }
 
+static String fitStr(const String& s, size_t maxLen) {
+  if (s.length() <= maxLen) return s;
+  return s.substring(0, maxLen);
+}
+
 static int setupRowCount() {
-  return 4 + (int)save.customCount + 2; // 4 base + custom + (+Ruolo) + (Lobby)
+  return 4 + (int)save.customCount + 2;
+}
+
+static void drawPlayerRow(int y, int idx, bool sel, bool highlightWolves) {
+  auto& d = M5Cardputer.Display;
+  const Player& p = save.players[idx];
+  uint16_t bg = sel ? COL_SELECT : TFT_BLACK;
+  d.fillRect(2, y, 232, 14, bg);
+  drawRoleIcon(4, y, p.roleId);
+
+  bool isWolf = (getRoleFaction(p.roleId) == F_WOLF);
+  uint16_t nameCol = p.alive ? (sel ? TFT_WHITE : TFT_LIGHTGREY) : TFT_DARKGREY;
+  uint16_t roleCol = !p.alive ? TFT_DARKGREY : (highlightWolves && isWolf ? TFT_RED : TFT_CYAN);
+
+  d.setTextSize(1);
+  d.setTextColor(nameCol, bg);
+  d.setCursor(21, y + 3);
+  d.print(fitStr(String(p.name), 12));
+
+  d.setTextColor(roleCol, bg);
+  d.setCursor(97, y + 3);
+  d.print(fitStr(String(getRoleName(p.roleId)), 14));
+
+  d.setTextColor(p.alive ? TFT_GREEN : TFT_RED, bg);
+  d.setCursor(190, y + 3);
+  d.print(p.alive ? "[VIVO]" : "[MORT]");
 }
 
 static void drawOptions() {
@@ -1146,6 +1129,7 @@ static void drawOptions() {
       "Schermo",
       "Rotazione",
       "LED stato",
+      "WiFi AP",
       "Giocatori",
       "Nuova Lobby",
       "Torna Setup",
@@ -1172,6 +1156,7 @@ static void drawOptions() {
       case OI_TIMEOUT: val = String("< ") + SCREEN_TIMEOUTS[save.timeoutIdx].label + " >"; break;
       case OI_ROT:     val = "< " + String((int)save.displayRot) + " >"; break;
       case OI_LED:     val = String("< ") + (save.ledEnabled ? "ON" : "OFF") + " >"; break;
+      case OI_WIFI:    val = String("< ") + (save.wifiEnabled ? "ON" : "OFF") + " >"; break;
       case OI_PLAYERS: val = "[Ent: Apri]"; break;
       case OI_TO_LOBBY:
         val = (optConfirmAction == OI_TO_LOBBY) ? "[Ent: SICURO?]" : "[Ent: Reset]";
@@ -1230,7 +1215,7 @@ static void drawSetup() {
       drawRoleIcon(5, y + 1, (uint8_t)(ROLE_CUSTOM_BASE + ci));
       d.setTextColor(sel ? TFT_WHITE : TFT_LIGHTGREY, bg);
       d.setCursor(23, y + 5);
-      d.print(cr.name);
+      d.print(fitStr(String(cr.name), 15));
       d.setTextColor(TFT_CYAN, bg);
       d.setCursor(124, y + 5);
       d.printf("%s/%s", wakeShort(cr.wake), factionShort(cr.faction));
@@ -1292,8 +1277,10 @@ static void drawAddRole() {
 static void drawLobby() {
   auto& d = M5Cardputer.Display;
   d.fillScreen(TFT_BLACK);
+  int stNum = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
   char hdr[28];
-  snprintf(hdr, sizeof(hdr), "LOBBY WiFi:%d/%d", (int)WiFi.softAPgetStationNum(), MAX_AP_CONNS);
+  if (save.wifiEnabled) snprintf(hdr, sizeof(hdr), "LOBBY WiFi:%d/%d", stNum, MAX_AP_CONNS);
+  else snprintf(hdr, sizeof(hdr), "LOBBY (WiFi OFF)");
   drawHeader(hdr, COL_HDR_LOBBY, lastBatt);
 
   d.setTextSize(1);
@@ -1367,211 +1354,94 @@ static void drawNight() {
   auto& d = M5Cardputer.Display;
   d.fillScreen(TFT_BLACK);
   if (nightSteps.empty()) buildNightSteps();
-  if (nightSteps.empty()) return;
 
-  uint8_t rId = nightSteps[save.nightStepIdx];
-  char hdr[32];
-  snprintf(hdr, sizeof(hdr), "NOTTE %d (%d/%d)", (int)save.nightNum, save.nightStepIdx + 1, (int)nightSteps.size());
+  int nSteps = (int)nightSteps.size();
+  int checkedCount = 0;
+  for (int i = 0; i < nSteps; ++i) {
+    if (save.nightCheckedMask & (1UL << i)) checkedCount++;
+  }
+
+  char hdr[28];
+  snprintf(hdr, sizeof(hdr), "NOTTE %d (%d/%d)", (int)save.nightNum, checkedCount, nSteps);
   drawHeader(hdr, COL_HDR_NIGHT, lastBatt);
 
-  drawRoleIcon(5, 22, rId);
   d.setTextSize(1);
-  int aliveCnt = countAliveRole(rId);
-  d.setTextColor(aliveCnt > 0 ? TFT_WHITE : TFT_DARKGREY, TFT_BLACK);
-  d.setCursor(23, 22);
-  d.print(getRoleName(rId));
-  if (aliveCnt == 0) {
-    d.setTextColor(TFT_ORANGE, TFT_BLACK);
-    d.print(" [MORTO-finta!]");
+  if (!save.wifiEnabled) {
+    d.setTextColor(TFT_ORANGE, COL_HDR_NIGHT);
+    d.setCursor(150, 6);
+    d.print("AP:OFF");
+  } else {
+    int stNum = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
+    d.setTextColor(TFT_CYAN, COL_HDR_NIGHT);
+    d.setCursor(160, 6);
+    d.printf("W:%d", stNum);
   }
 
-  // Mostra i proprietari del ruolo
-  String owners = "";
-  for (uint8_t i = 0; i < save.playerCount; ++i) {
-    if (save.players[i].roleId == rId) {
-      if (owners.length() > 0) owners += ", ";
-      owners += save.players[i].name;
-      if (!save.players[i].alive) owners += "(M)";
-    }
-  }
-  if (owners.length() > 35) owners = owners.substring(0, 34) + ".";
-  d.setTextColor(TFT_CYAN, TFT_BLACK);
-  d.setCursor(23, 32);
-  d.print(owners);
-  d.drawFastHLine(0, 42, 240, TFT_DARKGREY);
-
-  // Caso Veggente: risultato controllo
-  if (rId == ROLE_VEGGENTE && seerResultShown && seerCheckedIdx >= 0 && seerCheckedIdx < save.playerCount) {
-    bool isWolf = (getRoleFaction(save.players[seerCheckedIdx].roleId) == F_WOLF);
-    d.fillRoundRect(16, 49, 208, 52, 6, isWolf ? 0x6000 : 0x0320);
-    d.setTextSize(1);
-    d.setTextColor(TFT_WHITE, isWolf ? 0x6000 : 0x0320);
-    d.setCursor(28, 57);
-    d.printf("Hai controllato: %s", save.players[seerCheckedIdx].name);
-    d.setTextSize(2);
-    d.setTextColor(isWolf ? TFT_YELLOW : TFT_GREENYELLOW, isWolf ? 0x6000 : 0x0320);
-    d.setCursor(isWolf ? 64 : 48, 74);
-    d.print(isWolf ? "E' LUPO!" : "NON LUPO");
-    drawFooter("Ent/G0: Avanti   Esc: Indietro");
-    return;
-  }
-
-  // Ruolo morto (promemoria per finta) o ruolo custom generico
-  if (aliveCnt == 0 || isCustomRole(rId)) {
-    d.setTextSize(1);
-    d.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    d.setCursor(8, 55);
-    if (aliveCnt == 0) {
-      d.print("Ruolo eliminato.");
-      d.setCursor(8, 69);
-      d.print("Fingi di chiamarlo, poi premi Enter.");
-    } else {
-      const CustomRole& cr = save.customRoles[rId - ROLE_CUSTOM_BASE];
-      d.printf("Ruolo custom (%s / %s)", wakeLabel(cr.wake), factionLabel(cr.faction));
-      d.setCursor(8, 69);
-      d.print("Chiama il giocatore, poi Ent:Avanti");
-      d.setCursor(8, 83);
-      d.print("(Premi P se devi segnare un morto)");
-    }
-    drawFooter("Ent/G0:Avanti  ,:Ind  P:Gioc  Opt:Opz");
-    return;
-  }
-
-  // Lista selezionabile per Guardia / Lupi / Veggente
-  std::vector<int> alive = getAliveIndices();
-  int total = (int)alive.size() + 1; // +1 = "Salta / Nessuno"
+  int total = nSteps + 2; // ruoli + Giocatori/Ruoli + Fine Notte -> Giorno
   const int VIS = 5;
   if (nightSelIdx >= total) nightSelIdx = total - 1;
   if (nightSelIdx < nightSelScroll) nightSelScroll = nightSelIdx;
   if (nightSelIdx >= nightSelScroll + VIS) nightSelScroll = nightSelIdx - VIS + 1;
 
-  d.setTextSize(1);
   for (int row = 0; row < VIS; ++row) {
     int i = nightSelScroll + row;
     if (i >= total) break;
-    int y = 44 + row * 13;
+    int y = 20 + row * 15;
     bool sel = (i == nightSelIdx);
     uint16_t bg = sel ? COL_SELECT : TFT_BLACK;
-    d.fillRect(2, y, 232, 12, bg);
-    d.setCursor(6, y + 2);
+    d.fillRect(2, y, 232, 14, bg);
 
-    if (i == (int)alive.size()) {
-      d.setTextColor(sel ? TFT_YELLOW : TFT_DARKGREY, bg);
-      d.print(sel ? "> [Salta / Nessuno]" : "  [Salta / Nessuno]");
-    } else {
-      int pi = alive[i];
-      d.setTextColor(sel ? TFT_WHITE : TFT_LIGHTGREY, bg);
-      d.print(sel ? "> " : "  ");
-      d.print(save.players[pi].name);
+    if (i < nSteps) {
+      uint8_t rId = nightSteps[i];
+      bool done = (save.nightCheckedMask & (1UL << i)) != 0;
+      int aliveCnt = countAliveRole(rId);
 
-      if (rId == ROLE_GUARDIA && pi == save.prevProtectedIdx) {
+      d.setTextColor(done ? TFT_GREEN : (sel ? TFT_YELLOW : TFT_LIGHTGREY), bg);
+      d.setCursor(4, y + 3);
+      d.print(done ? "[x]" : "[ ]");
+
+      drawRoleIcon(25, y, rId);
+
+      d.setTextColor(aliveCnt > 0 ? (done ? TFT_DARKGREY : (sel ? TFT_WHITE : TFT_LIGHTGREY)) : TFT_DARKGREY, bg);
+      d.setCursor(42, y + 3);
+      d.print(fitStr(String(getRoleName(rId)), 11));
+
+      d.setCursor(114, y + 3);
+      if (aliveCnt == 0) {
         d.setTextColor(TFT_ORANGE, bg);
-        d.setCursor(148, y + 2);
-        d.print("[IERI!]");
-      } else if (rId == ROLE_LUPO && save.players[pi].roleId == ROLE_LUPO) {
-        d.setTextColor(TFT_RED, bg);
-        d.setCursor(148, y + 2);
-        d.print("[LUPO]");
-      } else if (rId == ROLE_LUPO && pi == save.protectedIdx) {
-        d.setTextColor(TFT_CYAN, bg);
-        d.setCursor(148, y + 2);
-        d.print("[PROTETTO]");
+        d.print("[MORTO-finta]");
+      } else {
+        d.setTextColor(done ? TFT_DARKGREY : TFT_CYAN, bg);
+        d.print(fitStr(roleOwnersString(rId, true), 19));
       }
-    }
-  }
-  drawScrollbar(44, VIS * 13, total, VIS, nightSelScroll);
-
-  if (rId == ROLE_GUARDIA) drawFooter("Guardia protegge: Ent:Ok ,:Ind P:Lista");
-  else if (rId == ROLE_LUPO) drawFooter("Lupi attaccano: Ent:Ok ,:Ind P:Lista");
-  else drawFooter("Veggente guarda: Ent:Vedi ,:Ind P:Lista");
-}
-
-static void drawDawn() {
-  auto& d = M5Cardputer.Display;
-  d.fillScreen(TFT_BLACK);
-  char hdr[28];
-  snprintf(hdr, sizeof(hdr), "ALBA - NOTTE %d", (int)save.nightNum);
-  drawHeader(hdr, COL_HDR_DAWN, lastBatt);
-
-  d.setTextSize(1);
-  if (save.dawnVictimIdx >= 0 && save.dawnVictimIdx < save.playerCount) {
-    const Player& v = save.players[save.dawnVictimIdx];
-    drawRoleIcon(12, 34, v.roleId);
-    d.setTextColor(TFT_RED, TFT_BLACK);
-    d.setTextSize(2);
-    d.setCursor(34, 33);
-    d.print("MORTO:");
-    d.setTextColor(TFT_WHITE, TFT_BLACK);
-    d.setCursor(12, 56);
-    d.print(v.name);
-    d.setTextSize(1);
-    d.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    d.setCursor(12, 78);
-    d.printf("Ruolo: %s", getRoleName(v.roleId));
-    if (save.hunterPending) {
-      d.setTextColor(TFT_YELLOW, TFT_BLACK);
-      d.setCursor(12, 92);
-      d.print("!! CACCIATORE: deve sparare !!");
-    }
-  } else if (save.wolfTargetIdx >= 0 && save.wolfTargetIdx == save.protectedIdx) {
-    d.setTextSize(2);
-    d.setTextColor(TFT_CYAN, TFT_BLACK);
-    d.setCursor(18, 40);
-    d.print("SALVATO!");
-    d.setTextSize(1);
-    d.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    d.setCursor(18, 66);
-    d.printf("Guardia ha protetto %s", save.players[save.wolfTargetIdx].name);
-  } else {
-    d.setTextSize(2);
-    d.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
-    d.setCursor(18, 44);
-    d.print("NESSUN MORTO");
-    d.setTextSize(1);
-    d.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    d.setCursor(18, 70);
-    d.print("Notte tranquilla al villaggio.");
-  }
-
-  drawFooter(save.hunterPending ? "Ent/G0: Scegli sparo Cacciatore" : "Ent/G0: Vai al Giorno   Opt:Menu");
-}
-
-static void drawHunter() {
-  auto& d = M5Cardputer.Display;
-  d.fillScreen(TFT_BLACK);
-  drawHeader("CACCIATORE SPARA!", COL_HDR_ALERT, lastBatt);
-
-  std::vector<int> alive = getAliveIndices();
-  int total = (int)alive.size() + 1;
-  const int VIS = 6;
-  if (hunterSelIdx >= total) hunterSelIdx = total - 1;
-  if (hunterSelIdx < hunterScroll) hunterScroll = hunterSelIdx;
-  if (hunterSelIdx >= hunterScroll + VIS) hunterScroll = hunterSelIdx - VIS + 1;
-
-  d.setTextSize(1);
-  for (int row = 0; row < VIS; ++row) {
-    int i = hunterScroll + row;
-    if (i >= total) break;
-    int y = 22 + row * 14;
-    bool sel = (i == hunterSelIdx);
-    uint16_t bg = sel ? COL_SELECT : TFT_BLACK;
-    d.fillRect(2, y, 232, 13, bg);
-    d.setCursor(6, y + 3);
-    if (i == (int)alive.size()) {
-      d.setTextColor(sel ? TFT_YELLOW : TFT_DARKGREY, bg);
-      d.print(sel ? "> [Nessuno / Salta]" : "  [Nessuno / Salta]");
+    } else if (i == nSteps) {
+      d.setTextColor(sel ? TFT_YELLOW : TFT_GREENYELLOW, bg);
+      d.setCursor(8, y + 3);
+      d.print(">> Giocatori e Ruoli [P]");
     } else {
-      int pi = alive[i];
-      d.setTextColor(sel ? TFT_WHITE : TFT_LIGHTGREY, bg);
-      d.print(sel ? "> " : "  ");
-      d.print(save.players[pi].name);
-      d.setTextColor(TFT_ORANGE, bg);
-      d.setCursor(146, y + 3);
-      d.print(getRoleName(save.players[pi].roleId));
+      d.setTextColor(sel ? TFT_YELLOW : TFT_CYAN, bg);
+      d.setCursor(8, y + 3);
+      d.printf(">> FINE NOTTE -> GIORNO %d", (int)save.dayNum);
     }
   }
-  drawScrollbar(22, VIS * 14, total, VIS, hunterScroll);
-  drawFooter("Su/Giu:; .  Ent/G0:Elimina bersaglio");
+  drawScrollbar(20, VIS * 15, total, VIS, nightSelScroll);
+
+  // Barra informativa inferiore con i nomi completi del ruolo evidenziato
+  d.fillRect(0, 96, 240, 14, COL_INFO_BAR);
+  d.setTextColor(TFT_WHITE, COL_INFO_BAR);
+  d.setCursor(4, 99);
+  if (nightSelIdx < nSteps) {
+    uint8_t rId = nightSteps[nightSelIdx];
+    String line = String(getRoleName(rId)) + ": " + roleOwnersString(rId, true);
+    if (countAliveRole(rId) == 0) line += " (finta!)";
+    d.print(fitStr(line, 38));
+  } else if (nightSelIdx == nSteps) {
+    d.print("Apre lista ruoli (Lupi in rosso)");
+  } else {
+    d.print("Passa al Giorno (dopo le chiamate)");
+  }
+
+  drawFooter("Ent:Segna/Vai  P:Ruoli  Opt:Opzioni", "Su/Giu:; .  (WiFi ON/OFF dentro Opt)");
 }
 
 static void drawDay() {
@@ -1587,15 +1457,15 @@ static void drawDay() {
   d.setTextSize(1);
   d.setTextColor(TFT_CYAN, TFT_BLACK);
   d.setCursor(4, 21);
-  d.printf("Vivi:%d  Lupi:%d", countAliveAll(), countAliveWolves());
-  if (save.lastLynchIdx >= 0 && save.lastLynchIdx < save.playerCount) {
+  d.printf("Vivi:%d Lupi:%d", countAliveAll(), countAliveWolves());
+  if (save.lastKillIdx >= 0 && save.lastKillIdx < save.playerCount) {
     d.setTextColor(TFT_ORANGE, TFT_BLACK);
-    d.printf("  Ult:%s", save.players[save.lastLynchIdx].name);
+    String lk = String("  Ult:") + save.players[save.lastKillIdx].name;
+    d.print(fitStr(lk, 22));
   }
   d.drawFastHLine(0, 31, 240, TFT_DARKGREY);
 
-  std::vector<int> alive = getAliveIndices();
-  int total = (int)alive.size() + 2; // + Prossima Notte + Tutti i Giocatori
+  int total = (int)save.playerCount + 1; // tutti i giocatori + Passa a Notte
   const int VIS = 5;
   if (daySelIdx >= total) daySelIdx = total - 1;
   if (daySelIdx < dayScroll) dayScroll = daySelIdx;
@@ -1605,41 +1475,27 @@ static void drawDay() {
     int i = dayScroll + row;
     if (i >= total) break;
     int y = 33 + row * 15;
-    bool sel = (i == daySelIdx);
-    uint16_t bg = sel ? COL_SELECT : TFT_BLACK;
-    d.fillRect(2, y, 232, 14, bg);
-
-    if (i < (int)alive.size()) {
-      int pi = alive[i];
-      drawRoleIcon(5, y + 0, save.players[pi].roleId);
-      d.setTextColor(sel ? TFT_WHITE : TFT_LIGHTGREY, bg);
-      d.setCursor(23, y + 3);
-      d.print(save.players[pi].name);
-      d.setTextColor(TFT_DARKGREY, bg);
-      d.setCursor(135, y + 3);
-      String rn = getRoleName(save.players[pi].roleId);
-      if (rn.length() > 14) rn = rn.substring(0, 14);
-      d.print(rn);
-    } else if (i == (int)alive.size()) {
+    if (i < (int)save.playerCount) {
+      drawPlayerRow(y, i, i == daySelIdx, false);
+    } else {
+      bool sel = (i == daySelIdx);
+      uint16_t bg = sel ? COL_SELECT : TFT_BLACK;
+      d.fillRect(2, y, 232, 14, bg);
       d.setTextColor(sel ? TFT_YELLOW : TFT_CYAN, bg);
       d.setCursor(8, y + 3);
       d.printf(">> PASSA A NOTTE %d", (int)save.nightNum + 1);
-    } else {
-      d.setTextColor(sel ? TFT_YELLOW : TFT_GREENYELLOW, bg);
-      d.setCursor(8, y + 3);
-      d.print(">> Lista completa giocatori (V/M)");
     }
   }
   drawScrollbar(33, VIS * 15, total, VIS, dayScroll);
-  drawFooter("Ent:Lincia/Apri  Tab:Timer  R:3m", "Su/Giu:; .  P:Lista  Opt:Opzioni");
+  drawFooter("Ent:Vivo/Morto  Tab:Timer  R:3m", "Su/Giu:; .  Opt:Opzioni (WiFi/Reset)");
 }
 
-static void drawConfirmLynch() {
+static void drawConfirmKill() {
   auto& d = M5Cardputer.Display;
   d.fillScreen(TFT_BLACK);
-  drawHeader("CONFERMA LINCIAGGIO", COL_HDR_ALERT, lastBatt);
-  if (lynchTargetIdx >= 0 && lynchTargetIdx < save.playerCount) {
-    const Player& p = save.players[lynchTargetIdx];
+  drawHeader("CONFERMA ELIMINAZIONE", COL_HDR_ALERT, lastBatt);
+  if (killTargetIdx >= 0 && killTargetIdx < save.playerCount) {
+    const Player& p = save.players[killTargetIdx];
     drawRoleIcon(14, 34, p.roleId);
     d.setTextSize(2);
     d.setTextColor(TFT_WHITE, TFT_BLACK);
@@ -1649,9 +1505,15 @@ static void drawConfirmLynch() {
     d.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     d.setCursor(14, 62);
     d.printf("Ruolo: %s", getRoleName(p.roleId));
-    d.setTextColor(TFT_YELLOW, TFT_BLACK);
-    d.setCursor(14, 80);
-    d.print("Confermi il linciaggio del villaggio?");
+    if (p.roleId == ROLE_CACCIATORE) {
+      d.setTextColor(TFT_ORANGE, TFT_BLACK);
+      d.setCursor(14, 78);
+      d.print("!! CACCIATORE: deve sparare a 1 !!");
+    } else {
+      d.setTextColor(TFT_YELLOW, TFT_BLACK);
+      d.setCursor(14, 78);
+      d.print("Segnare questo giocatore come MORTO?");
+    }
   }
   drawFooter("Ent/G0: SI, ELIMINA   Esc: ANNULLA");
 }
@@ -1660,38 +1522,22 @@ static void drawPlayers() {
   auto& d = M5Cardputer.Display;
   d.fillScreen(TFT_BLACK);
   char hdr[28];
-  snprintf(hdr, sizeof(hdr), "GIOCATORI (%d/%d vivi)", countAliveAll(), (int)save.playerCount);
-  drawHeader(hdr, COL_HDR_SETUP, lastBatt);
+  snprintf(hdr, sizeof(hdr), "RUOLI (%d/%d vivi)", countAliveAll(), (int)save.playerCount);
+  drawHeader(hdr, prevPhaseBeforePlayers == ST_NIGHT ? COL_HDR_NIGHT : COL_HDR_SETUP, lastBatt);
 
   const int VIS = 5;
   if (playersIdx >= save.playerCount && playersIdx > 0) playersIdx = save.playerCount - 1;
   if (playersIdx < playersScroll) playersScroll = playersIdx;
   if (playersIdx >= playersScroll + VIS) playersScroll = playersIdx - VIS + 1;
 
-  d.setTextSize(1);
   for (int row = 0; row < VIS; ++row) {
     int i = playersScroll + row;
     if (i >= save.playerCount) break;
     int y = 22 + row * 17;
-    bool sel = (i == playersIdx);
-    uint16_t bg = sel ? COL_SELECT : TFT_BLACK;
-    d.fillRect(2, y, 232, 16, bg);
-    const Player& p = save.players[i];
-    drawRoleIcon(4, y + 1, p.roleId);
-    d.setTextColor(p.alive ? (sel ? TFT_WHITE : TFT_LIGHTGREY) : TFT_DARKGREY, bg);
-    d.setCursor(22, y + 4);
-    d.print(p.name);
-    d.setTextColor(TFT_CYAN, bg);
-    d.setCursor(116, y + 4);
-    String rn = getRoleName(p.roleId);
-    if (rn.length() > 11) rn = rn.substring(0, 11);
-    d.print(rn);
-    d.setTextColor(p.alive ? TFT_GREEN : TFT_RED, bg);
-    d.setCursor(192, y + 4);
-    d.print(p.alive ? "[VIVO]" : "[MORT]");
+    drawPlayerRow(y + 1, i, i == playersIdx, true); // Lupi evidenziati in rosso!
   }
   drawScrollbar(22, VIS * 17, save.playerCount, VIS, playersScroll);
-  drawFooter("Ent:Cambia Vivo/Morto  Esc:Indietro");
+  drawFooter("Ent:Segna Morto/Vivo  P/Esc:Indietro", "Lupi evidenziati in ROSSO");
 }
 
 static void drawGameOver() {
@@ -1714,22 +1560,12 @@ static void drawGameOver() {
     drawFooter("Ent:Nuova (Lobby)  P:Ruoli  Opt:Opz");
   } else {
     const int VIS = 5;
-    if (gameOverScroll > (int)save.playerCount - VIS) {
-      gameOverScroll = max(0, (int)save.playerCount - VIS);
-    }
-    d.setTextSize(1);
+    int maxSc = ((int)save.playerCount > VIS) ? ((int)save.playerCount - VIS) : 0;
+    if (gameOverScroll > maxSc) gameOverScroll = maxSc;
     for (int row = 0; row < VIS; ++row) {
       int i = gameOverScroll + row;
       if (i >= save.playerCount) break;
-      int y = 22 + row * 17;
-      const Player& p = save.players[i];
-      drawRoleIcon(4, y + 1, p.roleId);
-      d.setTextColor(p.alive ? TFT_WHITE : TFT_DARKGREY, TFT_BLACK);
-      d.setCursor(22, y + 4);
-      d.print(p.name);
-      d.setTextColor(TFT_YELLOW, TFT_BLACK);
-      d.setCursor(118, y + 4);
-      d.print(getRoleName(p.roleId));
+      drawPlayerRow(22 + row * 17, i, false, true);
     }
     drawScrollbar(22, VIS * 17, save.playerCount, VIS, gameOverScroll);
     drawFooter("Su/Giu:; .  P:Esito  Ent:Nuova Lobby");
@@ -1739,22 +1575,21 @@ static void drawGameOver() {
 static void drawCurrentView() {
   if (screenOff) return;
   lastBatt = readBatteryPct();
+  lastStations = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
   if (optOpen) {
     drawOptions();
     return;
   }
   switch (save.phase) {
-    case ST_SETUP:         drawSetup(); break;
-    case ST_ADD_ROLE:      drawAddRole(); break;
-    case ST_LOBBY:         drawLobby(); break;
-    case ST_ADD_PLAYER:    drawAddPlayer(); break;
-    case ST_NIGHT:         drawNight(); break;
-    case ST_DAWN:          drawDawn(); break;
-    case ST_HUNTER:        drawHunter(); break;
-    case ST_DAY:           drawDay(); break;
-    case ST_CONFIRM_LYNCH: drawConfirmLynch(); break;
-    case ST_PLAYERS:       drawPlayers(); break;
-    case ST_GAMEOVER:      drawGameOver(); break;
+    case ST_SETUP:        drawSetup(); break;
+    case ST_ADD_ROLE:     drawAddRole(); break;
+    case ST_LOBBY:        drawLobby(); break;
+    case ST_ADD_PLAYER:   drawAddPlayer(); break;
+    case ST_NIGHT:        drawNight(); break;
+    case ST_DAY:          drawDay(); break;
+    case ST_CONFIRM_KILL: drawConfirmKill(); break;
+    case ST_PLAYERS:      drawPlayers(); break;
+    case ST_GAMEOVER:     drawGameOver(); break;
   }
 }
 
@@ -1839,21 +1674,43 @@ static void adjustOption(int idx, int delta) {
       updateLed();
       changed = true;
       break;
+    case OI_WIFI:
+      save.wifiEnabled = save.wifiEnabled ? 0 : 1;
+      syncWiFiForPhase();
+      changed = true;
+      break;
     default:
       break;
   }
   if (changed) persistSave();
 }
 
+static void toggleOrConfirmPlayer(int idx, AppState returnPhase) {
+  if (idx < 0 || idx >= save.playerCount) return;
+  if (save.players[idx].alive) {
+    killTargetIdx = idx;
+    prevPhaseBeforeKill = returnPhase;
+    save.phase = ST_CONFIRM_KILL;
+    updateLed();
+  } else {
+    save.players[idx].alive = 1;
+    persistSave();
+    showFlash("Rimesso in gioco");
+  }
+}
+
 static void handleConfirmAction() {
   if (optOpen) {
     if (optIdx == OI_PLAYERS) {
       optOpen = false;
-      prevPhaseBeforePlayers = (AppState)save.phase;
+      if (save.phase != ST_PLAYERS && save.phase != ST_CONFIRM_KILL) {
+        prevPhaseBeforePlayers = (AppState)save.phase;
+      }
       save.phase = ST_PLAYERS;
       playersIdx = 0;
       playersScroll = 0;
       optConfirmAction = -1;
+      updateLed();
     } else if (optIdx == OI_TO_LOBBY) {
       if (optConfirmAction == OI_TO_LOBBY) {
         optOpen = false;
@@ -1869,6 +1726,7 @@ static void handleConfirmAction() {
         optConfirmAction = -1;
         save.phase = ST_SETUP;
         save.assigned = 0;
+        save.wifiEnabled = 1;
         syncWiFiForPhase();
         persistSave();
         updateLed();
@@ -1902,6 +1760,7 @@ static void handleConfirmAction() {
       } else if (setupIdx == lobbyRow) {
         save.phase = ST_LOBBY;
         save.assigned = 0;
+        save.wifiEnabled = 1;
         syncWiFiForPhase();
         persistSave();
         updateLed();
@@ -1995,102 +1854,30 @@ static void handleConfirmAction() {
       break;
     }
     case ST_NIGHT: {
-      if (nightSteps.empty()) {
-        enterDawn();
-        break;
-      }
-      uint8_t rId = nightSteps[save.nightStepIdx];
-      int aliveCnt = countAliveRole(rId);
-
-      if (rId == ROLE_VEGGENTE && seerResultShown) {
-        seerResultShown = false;
-        seerCheckedIdx = -1;
-        save.nightStepIdx++;
-        nightSelIdx = 0;
-        nightSelScroll = 0;
-        if (save.nightStepIdx >= (int)nightSteps.size()) enterDawn();
-        else persistSave();
-        break;
-      }
-
-      if (aliveCnt > 0 && !isCustomRole(rId)) {
-        std::vector<int> alive = getAliveIndices();
-        int chosen = (nightSelIdx < (int)alive.size()) ? alive[nightSelIdx] : -1;
-        if (rId == ROLE_GUARDIA) {
-          save.protectedIdx = (int8_t)chosen;
-        } else if (rId == ROLE_LUPO) {
-          save.wolfTargetIdx = (int8_t)chosen;
-        } else if (rId == ROLE_VEGGENTE && chosen >= 0) {
-          seerCheckedIdx = chosen;
-          seerResultShown = true;
-          beep(1200, 60);
-          return;
+      int nSteps = (int)nightSteps.size();
+      if (nightSelIdx < nSteps) {
+        uint32_t bit = (1UL << nightSelIdx);
+        bool nowChecked = (save.nightCheckedMask & bit) == 0;
+        save.nightCheckedMask ^= bit;
+        if (nowChecked && nightSelIdx < nSteps) {
+          nightSelIdx++; // avanza da solo alla riga successiva
         }
-      }
-
-      save.nightStepIdx++;
-      nightSelIdx = 0;
-      nightSelScroll = 0;
-      if (save.nightStepIdx >= (int)nightSteps.size()) enterDawn();
-      else persistSave();
-      break;
-    }
-    case ST_DAWN: {
-      if (save.hunterPending) {
-        save.hunterPending = 0;
-        save.phase = ST_HUNTER;
-        hunterSelIdx = 0;
-        hunterScroll = 0;
         persistSave();
+      } else if (nightSelIdx == nSteps) {
+        prevPhaseBeforePlayers = ST_NIGHT;
+        save.phase = ST_PLAYERS;
+        playersIdx = 0;
+        playersScroll = 0;
         updateLed();
       } else {
         enterDay();
       }
       break;
     }
-    case ST_HUNTER: {
-      std::vector<int> alive = getAliveIndices();
-      if (hunterSelIdx < (int)alive.size()) {
-        int ti = alive[hunterSelIdx];
-        save.players[ti].alive = 0;
-        save.lastLynchIdx = (int8_t)ti;
-        beep(500, 200);
-        showFlash("Colpito!");
-      }
-      enterDay();
-      break;
-    }
     case ST_DAY: {
-      std::vector<int> alive = getAliveIndices();
-      if (daySelIdx < (int)alive.size()) {
-        lynchTargetIdx = alive[daySelIdx];
-        save.phase = ST_CONFIRM_LYNCH;
-        updateLed();
-      } else if (daySelIdx == (int)alive.size()) {
-        save.nightNum++;
-        save.dayNum++;
-        enterNight(true);
+      if (daySelIdx < (int)save.playerCount) {
+        toggleOrConfirmPlayer(daySelIdx, ST_DAY);
       } else {
-        prevPhaseBeforePlayers = ST_DAY;
-        save.phase = ST_PLAYERS;
-        playersIdx = 0;
-        playersScroll = 0;
-      }
-      break;
-    }
-    case ST_CONFIRM_LYNCH: {
-      if (lynchTargetIdx >= 0 && lynchTargetIdx < save.playerCount) {
-        save.players[lynchTargetIdx].alive = 0;
-        save.lastLynchIdx = (int8_t)lynchTargetIdx;
-        beep(550, 180);
-        if (save.players[lynchTargetIdx].roleId == ROLE_CACCIATORE) {
-          save.phase = ST_HUNTER;
-          hunterSelIdx = 0;
-          hunterScroll = 0;
-          persistSave();
-          updateLed();
-          break;
-        }
         Winner w = checkWinner();
         if (w != WIN_NONE) {
           save.winner = w;
@@ -2099,20 +1886,47 @@ static void handleConfirmAction() {
           gameOverScroll = 0;
           persistSave();
           updateLed();
-          break;
+        } else {
+          save.nightNum++;
+          save.dayNum++;
+          enterNight();
         }
       }
-      save.phase = ST_DAY;
-      daySelIdx = 0;
-      dayScroll = 0;
-      persistSave();
-      updateLed();
+      break;
+    }
+    case ST_CONFIRM_KILL: {
+      bool wasHunter = false;
+      if (killTargetIdx >= 0 && killTargetIdx < save.playerCount) {
+        save.players[killTargetIdx].alive = 0;
+        save.lastKillIdx = (int8_t)killTargetIdx;
+        wasHunter = (save.players[killTargetIdx].roleId == ROLE_CACCIATORE);
+        beep(550, 180);
+      }
+      if (wasHunter) {
+        showFlash("CACCIATORE! Segna il bersaglio", 3500);
+        save.phase = prevPhaseBeforeKill;
+        persistSave();
+        updateLed();
+        break;
+      }
+      Winner w = checkWinner();
+      if (w != WIN_NONE) {
+        save.winner = w;
+        save.phase = ST_GAMEOVER;
+        gameOverShowRoles = false;
+        gameOverScroll = 0;
+        persistSave();
+        updateLed();
+      } else {
+        save.phase = prevPhaseBeforeKill;
+        persistSave();
+        updateLed();
+      }
       break;
     }
     case ST_PLAYERS: {
       if (playersIdx >= 0 && playersIdx < save.playerCount) {
-        save.players[playersIdx].alive = save.players[playersIdx].alive ? 0 : 1;
-        persistSave();
+        toggleOrConfirmPlayer(playersIdx, ST_PLAYERS);
       }
       break;
     }
@@ -2172,13 +1986,14 @@ void setup() {
 
   if (save.phase == ST_ADD_ROLE) save.phase = ST_SETUP;
   if (save.phase == ST_ADD_PLAYER) save.phase = ST_LOBBY;
+  if (save.phase == ST_CONFIRM_KILL) save.phase = ST_DAY;
   if (save.phase == ST_NIGHT) buildNightSteps();
 
   syncWiFiForPhase();
   updateLed();
   drawCurrentView();
   lastActivityMs = millis();
-  lastBattCheckMs = lastActivityMs;
+  lastRefreshMs = lastActivityMs;
   lastTimerTickMs = lastActivityMs;
 }
 
@@ -2192,7 +2007,7 @@ void loop() {
 
   unsigned long now = millis();
 
-  // Aggiorna contatore timer giorno
+  // Contatore timer giorno
   if (save.phase == ST_DAY && dayTimerRunning && (now - lastTimerTickMs >= 1000UL)) {
     lastTimerTickMs += 1000UL;
     if (dayTimerSec > 0) {
@@ -2376,41 +2191,21 @@ void loop() {
           break;
         }
         case ST_NIGHT: {
-          int total = (int)getAliveIndices().size() + 1;
-          if (curUp && !pUp && !seerResultShown) { nightSelIdx = (nightSelIdx + total - 1) % total; redraw = true; }
-          else if (curDown && !pDown && !seerResultShown) { nightSelIdx = (nightSelIdx + 1) % total; redraw = true; }
-          else if (curLeft && !pLeft) {
-            if (seerResultShown) { seerResultShown = false; redraw = true; }
-            else if (save.nightStepIdx > 0) {
-              save.nightStepIdx--;
-              nightSelIdx = 0; nightSelScroll = 0;
-              persistSave();
-              redraw = true;
-            }
-          } else if (curEsc && !pEsc && seerResultShown) {
-            seerResultShown = false;
-            redraw = true;
-          } else if (curP && !pP) {
+          int total = (int)nightSteps.size() + 2;
+          if (curUp && !pUp) { nightSelIdx = (nightSelIdx + total - 1) % total; redraw = true; }
+          else if (curDown && !pDown) { nightSelIdx = (nightSelIdx + 1) % total; redraw = true; }
+          else if (curP && !pP) {
             prevPhaseBeforePlayers = ST_NIGHT;
             save.phase = ST_PLAYERS;
-            playersIdx = 0; playersScroll = 0;
+            playersIdx = 0;
+            playersScroll = 0;
+            updateLed();
             redraw = true;
           } else if (curEnter && !pEnter) { handleConfirmAction(); redraw = true; }
           break;
         }
-        case ST_DAWN: {
-          if (curEnter && !pEnter) { handleConfirmAction(); redraw = true; }
-          break;
-        }
-        case ST_HUNTER: {
-          int total = (int)getAliveIndices().size() + 1;
-          if (curUp && !pUp) { hunterSelIdx = (hunterSelIdx + total - 1) % total; redraw = true; }
-          else if (curDown && !pDown) { hunterSelIdx = (hunterSelIdx + 1) % total; redraw = true; }
-          else if (curEnter && !pEnter) { handleConfirmAction(); redraw = true; }
-          break;
-        }
         case ST_DAY: {
-          int total = (int)getAliveIndices().size() + 2;
+          int total = (int)save.playerCount + 1;
           if (curUp && !pUp) { daySelIdx = (daySelIdx + total - 1) % total; redraw = true; }
           else if (curDown && !pDown) { daySelIdx = (daySelIdx + 1) % total; redraw = true; }
           else if (curTab && !pTab) {
@@ -2425,19 +2220,28 @@ void loop() {
           } else if (curP && !pP) {
             prevPhaseBeforePlayers = ST_DAY;
             save.phase = ST_PLAYERS;
-            playersIdx = 0; playersScroll = 0;
+            playersIdx = 0;
+            playersScroll = 0;
+            updateLed();
             redraw = true;
           } else if (curEnter && !pEnter) { handleConfirmAction(); redraw = true; }
           break;
         }
-        case ST_CONFIRM_LYNCH: {
-          if (curEsc && !pEsc) { save.phase = ST_DAY; updateLed(); redraw = true; }
-          else if (curEnter && !pEnter) { handleConfirmAction(); redraw = true; }
+        case ST_CONFIRM_KILL: {
+          if (curEsc && !pEsc) {
+            save.phase = prevPhaseBeforeKill;
+            updateLed();
+            redraw = true;
+          } else if (curEnter && !pEnter) {
+            handleConfirmAction();
+            redraw = true;
+          }
           break;
         }
         case ST_PLAYERS: {
-          if ((curEsc && !pEsc) || (curLeft && !pLeft)) {
+          if ((curEsc && !pEsc) || (curLeft && !pLeft) || (curP && !pP)) {
             save.phase = prevPhaseBeforePlayers;
+            updateLed();
             redraw = true;
           } else if (curUp && !pUp && save.playerCount > 0) {
             playersIdx = (playersIdx + save.playerCount - 1) % save.playerCount;
@@ -2445,7 +2249,10 @@ void loop() {
           } else if (curDown && !pDown && save.playerCount > 0) {
             playersIdx = (playersIdx + 1) % save.playerCount;
             redraw = true;
-          } else if (curEnter && !pEnter) { handleConfirmAction(); redraw = true; }
+          } else if (curEnter && !pEnter) {
+            handleConfirmAction();
+            redraw = true;
+          }
           break;
         }
         case ST_GAMEOVER: {
@@ -2473,12 +2280,12 @@ void loop() {
     sleepScreen();
   }
 
-  // Refresh batteria e lobby Wi-Fi periodico
-  if (!screenOff && (now - lastBattCheckMs >= 4000UL)) {
-    lastBattCheckMs = now;
+  // Refresh batteria / numero telefoni connessi solo quando cambia qualcosa
+  if (!screenOff && (now - lastRefreshMs >= 4000UL)) {
+    lastRefreshMs = now;
     int b = readBatteryPct();
-    if (b != lastBatt || save.phase == ST_LOBBY) {
-      lastBatt = b;
+    int st = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
+    if (b != lastBatt || (save.phase == ST_LOBBY) || (save.phase == ST_NIGHT && st != lastStations)) {
       drawCurrentView();
     }
   }
