@@ -285,18 +285,19 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>Lupus in Fabula</title>
 <style>
-*{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-body{background:#0b1120;color:#f1f5f9;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
+:root{--font-serif:"Palatino Linotype","Book Antiqua",Palatino,"Baskerville",Georgia,"Noto Serif",serif}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b1120;color:#f1f5f9;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
 .card{width:100%;max-width:390px;background:#162033;border:1px solid #2b3a55;border-radius:18px;padding:24px 20px;text-align:center;box-shadow:0 12px 32px rgba(0,0,0,.45)}
-h1{font-size:1.55rem;letter-spacing:.5px;margin-bottom:6px;color:#f8fafc}
+h1{font-family:var(--font-serif);font-size:1.75rem;font-weight:700;font-variant:small-caps;letter-spacing:1.2px;margin-bottom:6px;color:#f8fafc}
 .sub{font-size:.9rem;color:#94a3b8;margin-bottom:18px}
-input{width:100%;padding:13px 14px;font-size:1.05rem;border-radius:12px;border:1px solid #3b4d6e;background:#0f172a;color:#fff;margin-bottom:14px;text-align:center}
+input{font-family:inherit;width:100%;padding:13px 14px;font-size:1.05rem;border-radius:12px;border:1px solid #3b4d6e;background:#0f172a;color:#fff;margin-bottom:14px;text-align:center}
 input:focus{outline:none;border-color:#38bdf8}
-button{width:100%;padding:13px;font-size:1rem;font-weight:700;border:none;border-radius:12px;background:#2563eb;color:#fff;cursor:pointer;margin-top:6px}
+button{font-family:inherit;width:100%;padding:13px;font-size:1rem;font-weight:700;border:none;border-radius:12px;background:#2563eb;color:#fff;cursor:pointer;margin-top:6px}
 button.sec{background:#334155;color:#e2e8f0;font-weight:600;margin-top:10px}
 .icon{width:104px;height:104px;margin:8px auto 14px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#0f172a;border:2px solid #334155}
-.role-name{font-size:1.7rem;font-weight:800;margin:6px 0}
-.badge{display:inline-block;padding:4px 12px;border-radius:999px;font-size:.78rem;font-weight:700;letter-spacing:.6px;margin-bottom:12px}
+.role-name{font-family:var(--font-serif);font-size:1.95rem;font-weight:700;font-variant:small-caps;letter-spacing:1.2px;margin:6px 0}
+.badge{display:inline-block;font-family:var(--font-serif);padding:4px 12px;border-radius:999px;font-size:.8rem;font-weight:700;letter-spacing:1px;margin-bottom:12px}
 .b-vil{background:#14532d;color:#86efac}
 .b-lup{background:#7f1d1d;color:#fca5a5}
 .b-neu{background:#713f12;color:#fde047}
@@ -1227,7 +1228,7 @@ static void syncWiFiForPhase() {
   }
 }
 
-// ===================== GRAFICA & ICONE SCALABILI =====================
+// ===================== GRAFICA, FONT & ICONE SCALABILI =====================
 static int readBatteryPct() {
   int b = M5.Power.getBatteryLevel();
   if (b > 100) b = 100;
@@ -1253,6 +1254,25 @@ static bool pollBattery() {
     return true;
   }
   return false;
+}
+
+static void resetFont(LovyanGFX& d) {
+  d.setFont(&lgfx::fonts::Font0);
+  d.setTextDatum(lgfx::textdatum::top_left);
+  d.setTextSize(1);
+}
+
+static void setSerifFit(LovyanGFX& d, const char* text, int maxW, bool allow18 = true) {
+  d.setTextSize(1);
+  if (allow18) {
+    d.setFont(&lgfx::fonts::FreeSerifBold18pt7b);
+    if (d.textWidth(text) <= maxW) return;
+  }
+  d.setFont(&lgfx::fonts::FreeSerifBold12pt7b);
+  if (d.textWidth(text) <= maxW) return;
+  d.setFont(&lgfx::fonts::FreeSerifBold9pt7b);
+  if (d.textWidth(text) <= maxW) return;
+  d.setFont(&lgfx::fonts::Font0);
 }
 
 struct IconPainter {
@@ -1486,13 +1506,20 @@ static void drawRoleIcon(int x, int y, uint8_t roleId, uint16_t bg = TFT_BLACK, 
 static void drawHeader(const char* title, uint16_t bg, int batt) {
   auto& d = gfx();
   d.fillRect(0, 0, 240, 19, bg);
+  d.setFont(&lgfx::fonts::FreeSerifBold9pt7b);
   d.setTextSize(1);
+  d.setTextColor(TFT_WHITE);
+  d.setTextDatum(lgfx::textdatum::baseline_left);
+  d.drawString(title, 4, 14);
+
+  resetFont(d);
   d.setTextColor(TFT_WHITE, bg);
-  d.setCursor(4, 6);
-  d.print(title);
-  d.setCursor(196, 6);
-  if (batt >= 0) d.printf("B:%d%%", batt);
-  else d.print("B:--");
+  d.setTextDatum(lgfx::textdatum::middle_right);
+  char bBuf[12];
+  if (batt >= 0) snprintf(bBuf, sizeof(bBuf), "B:%d%%", batt);
+  else snprintf(bBuf, sizeof(bBuf), "B:--");
+  d.drawString(bBuf, 236, 9);
+  d.setTextDatum(lgfx::textdatum::top_left);
 }
 
 static void drawFooter(const char* line1, const char* line2 = nullptr) {
@@ -1730,7 +1757,7 @@ static void drawSetup() {
 static void drawAddRole() {
   auto& d = gfx();
   d.fillScreen(TFT_BLACK);
-  drawHeader("NUOVO RUOLO EXTRA", COL_HDR_SETUP, lastBatt);
+  drawHeader("NUOVO RUOLO", COL_HDR_SETUP, lastBatt);
   d.setTextSize(1);
 
   d.setTextColor(addRoleField == 0 ? TFT_YELLOW : TFT_LIGHTGREY, TFT_BLACK);
@@ -1781,7 +1808,7 @@ static void drawIconPick() {
   auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   char hdr[28];
-  snprintf(hdr, sizeof(hdr), "GRIGLIA ICONE (%d/%d)", (int)addRoleIcon + 1, (int)NUM_CUSTOM_ICONS);
+  snprintf(hdr, sizeof(hdr), "ICONE %d/%d", (int)addRoleIcon + 1, (int)NUM_CUSTOM_ICONS);
   drawHeader(hdr, COL_HDR_SETUP, lastBatt);
 
   const int cellW = 34;
@@ -1877,20 +1904,20 @@ static void drawRoleShow() {
   uint16_t bg = COL_BG_VIL;
   uint16_t pillBg = TFT_GREEN;
   uint16_t pillTxt = TFT_BLACK;
-  const char* fTxt = "FAZIONE VILLAGGIO";
+  const char* fTxt = "Fazione Villaggio";
 
   if (fac == F_WOLF) {
     borderCol = TFT_RED;
     bg = COL_BG_WOLF;
     pillBg = TFT_RED;
     pillTxt = TFT_WHITE;
-    fTxt = "FAZIONE LUPI";
+    fTxt = "Fazione Lupi";
   } else if (fac == F_NEUTRAL) {
     borderCol = COL_GOLD;
     bg = COL_BG_NEU;
     pillBg = COL_GOLD;
     pillTxt = TFT_BLACK;
-    fTxt = "NEUTRO";
+    fTxt = "Neutro";
   }
 
   d.fillScreen(bg);
@@ -1899,34 +1926,27 @@ static void drawRoleShow() {
   }
 
   // Icona ingrandita 4x (56x56 px) centrata in alto
-  drawRoleIcon((240 - 56) / 2, 12, roleShowId, bg, 4);
+  drawRoleIcon((240 - 56) / 2, 9, roleShowId, bg, 4);
 
-  // Nome ruolo grande centrato (si riduce se molto lungo)
+  // Nome ruolo grande centrato con font serif (18pt -> 12pt -> 9pt -> Font0)
   String rName = String(getRoleName(roleShowId));
   rName.toUpperCase();
-  int sz = (rName.length() <= 12) ? 3 : 2;
-  d.setTextSize(sz);
-  int tw = d.textWidth(rName.c_str());
-  while (tw > 222 && sz > 1) {
-    sz--;
-    d.setTextSize(sz);
-    tw = d.textWidth(rName.c_str());
-  }
-  int tx = (240 - tw) / 2;
-  int ty = (sz == 3) ? 74 : (sz == 2 ? 78 : 82);
-  d.setTextColor(TFT_WHITE, bg);
-  d.setCursor(tx, ty);
-  d.print(rName);
+  setSerifFit(d, rName.c_str(), 220, true);
+  d.setTextColor(TFT_WHITE);
+  d.setTextDatum(lgfx::textdatum::middle_center);
+  d.drawString(rName.c_str(), 120, 82);
 
-  // Badge fazione in basso
+  // Badge fazione in basso (serif bold 9pt)
+  d.setFont(&lgfx::fonts::FreeSerifBold9pt7b);
   d.setTextSize(1);
   int fw = d.textWidth(fTxt);
-  int pw = fw + 20;
+  int pw = fw + 22;
   int px = (240 - pw) / 2;
-  d.fillRoundRect(px, 105, pw, 17, 6, pillBg);
-  d.setTextColor(pillTxt, pillBg);
-  d.setCursor((240 - fw) / 2, 110);
-  d.print(fTxt);
+  d.fillRoundRect(px, 103, pw, 21, 7, pillBg);
+  d.setTextColor(pillTxt);
+  d.setTextDatum(lgfx::textdatum::baseline_center);
+  d.drawString(fTxt, 120, 117);
+  resetFont(d);
 }
 
 static void drawLobby() {
@@ -1935,7 +1955,7 @@ static void drawLobby() {
   int stNum = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
   char hdr[28];
   if (save.wifiEnabled) snprintf(hdr, sizeof(hdr), "LOBBY WiFi:%d/%d", stNum, MAX_AP_CONNS);
-  else snprintf(hdr, sizeof(hdr), "LOBBY (WiFi OFF)");
+  else snprintf(hdr, sizeof(hdr), "LOBBY (OFF)");
   drawHeader(hdr, COL_HDR_LOBBY, lastBatt);
 
   d.setTextSize(1);
@@ -1992,17 +2012,20 @@ static void drawLobby() {
 static void drawAddPlayer() {
   auto& d = gfx();
   d.fillScreen(TFT_BLACK);
-  drawHeader("AGGIUNGI GIOCATORE", COL_HDR_LOBBY, lastBatt);
+  drawHeader("AGGIUNGI GIOC.", COL_HDR_LOBBY, lastBatt);
   d.setTextSize(1);
   d.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  d.setCursor(6, 32);
+  d.setCursor(6, 30);
   d.print("Nome (per chi e' senza telefono):");
-  d.drawRect(6, 48, 228, 22, TFT_YELLOW);
-  d.setTextSize(2);
-  d.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
-  d.setCursor(10, 52);
-  d.print(editName);
-  d.print("_");
+  d.drawRect(6, 46, 228, 28, TFT_YELLOW);
+
+  String preview = editName + "_";
+  setSerifFit(d, preview.c_str(), 216, false);
+  d.setTextColor(TFT_GREENYELLOW);
+  d.setTextDatum(lgfx::textdatum::middle_left);
+  d.drawString(preview.c_str(), 12, 60);
+  resetFont(d);
+
   drawFooter("Ent:Aggiungi  Bksp:Canc  Esc:Ann");
 }
 
@@ -2060,7 +2083,7 @@ static void drawGame() {
   if ((int)gameOrder.size() != (int)save.playerCount) buildGameOrder();
 
   char hdr[28];
-  snprintf(hdr, sizeof(hdr), "RUOLI (%d/%d)", countAliveAll(), (int)save.playerCount);
+  snprintf(hdr, sizeof(hdr), "RUOLI %d/%d", countAliveAll(), (int)save.playerCount);
   drawHeader(hdr, COL_HDR_LIST, lastBatt);
 
   d.setTextSize(1);
@@ -2130,14 +2153,15 @@ static void drawGame() {
 static void drawConfirmKill() {
   auto& d = gfx();
   d.fillScreen(TFT_BLACK);
-  drawHeader("CONFERMA ELIMINAZIONE", COL_HDR_ALERT, lastBatt);
+  drawHeader("ELIMINAZIONE", COL_HDR_ALERT, lastBatt);
   if (killTargetIdx >= 0 && killTargetIdx < save.playerCount) {
     const Player& p = save.players[killTargetIdx];
     drawRoleIcon(14, 34, p.roleId, TFT_BLACK);
-    d.setTextSize(2);
-    d.setTextColor(TFT_WHITE, TFT_BLACK);
-    d.setCursor(36, 33);
-    d.print(p.name);
+    setSerifFit(d, p.name, 190, false);
+    d.setTextColor(TFT_WHITE);
+    d.setTextDatum(lgfx::textdatum::middle_left);
+    d.drawString(p.name, 36, 41);
+    resetFont(d);
     d.setTextSize(1);
     d.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
     d.setCursor(14, 62);
@@ -2193,24 +2217,24 @@ static void drawGameOver() {
   drawHeader("FINE PARTITA", save.winner == WIN_WOLVES ? COL_HDR_ALERT : COL_HDR_WIN, lastBatt);
 
   if (!gameOverShowRoles) {
-    d.setTextSize(2);
+    const char* wTitle = "PARTITA CONCLUSA";
+    uint16_t wCol = COL_GOLD;
     if (save.winner == WIN_LOVERS) {
-      d.setTextColor(COL_PINK, TFT_BLACK);
-      d.setCursor(14, 34);
-      d.print("VINCONO AMANTI!");
+      wTitle = "VINCONO AMANTI!";
+      wCol = COL_PINK;
     } else if (save.winner == WIN_WOLVES) {
-      d.setTextColor(TFT_RED, TFT_BLACK);
-      d.setCursor(16, 34);
-      d.print("VINCONO I LUPI!");
+      wTitle = "VINCONO I LUPI!";
+      wCol = TFT_RED;
     } else if (save.winner == WIN_VILLAGE) {
-      d.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
-      d.setCursor(16, 34);
-      d.print("VINCE VILLAGGIO!");
-    } else {
-      d.setTextColor(COL_GOLD, TFT_BLACK);
-      d.setCursor(10, 34);
-      d.print("PARTITA CONCLUSA");
+      wTitle = "VINCE VILLAGGIO!";
+      wCol = TFT_GREENYELLOW;
     }
+    setSerifFit(d, wTitle, 224, false);
+    d.setTextColor(wCol);
+    d.setTextDatum(lgfx::textdatum::middle_center);
+    d.drawString(wTitle, 120, 41);
+    resetFont(d);
+
     d.setTextSize(1);
     d.setTextColor(save.wifiEnabled ? TFT_CYAN : TFT_ORANGE, TFT_BLACK);
     d.setCursor(12, 62);
@@ -2250,6 +2274,7 @@ static void drawCurrentView() {
   if (!useCanvas) {
     M5Cardputer.Display.startWrite();
   }
+  resetFont(gfx());
 
   if (optOpen) {
     drawOptions();
