@@ -20,6 +20,9 @@ static constexpr size_t NAME_LEN = 16;
 static constexpr size_t TOKEN_LEN = 9;
 static constexpr uint32_t SAVE_MAGIC = 0x4C555031UL;
 static constexpr uint16_t SAVE_VERSION = 6;
+static constexpr unsigned long STATUS_CHECK_MS = 500UL;
+static constexpr unsigned long BATT_CHECK_MS = 15000UL;
+static constexpr int ICON_GRID_COLS = 6;
 
 // Colori RGB565
 static constexpr uint16_t COL_HDR_SETUP = 0x096B;
@@ -33,6 +36,9 @@ static constexpr uint16_t COL_GOLD      = 0xFEA0;
 static constexpr uint16_t COL_PINK      = 0xF8B2;
 static constexpr uint16_t COL_SKY       = 0x867F;
 static constexpr uint16_t COL_CORK      = 0xCA00;
+static constexpr uint16_t COL_BG_WOLF   = 0x2800;
+static constexpr uint16_t COL_BG_VIL    = 0x0182;
+static constexpr uint16_t COL_BG_NEU    = 0x2140;
 
 // ===================== ENUM E STRUCT =====================
 enum RoleId : uint8_t {
@@ -69,7 +75,10 @@ enum AppState : uint8_t {
   ST_CONFIRM_KILL,
   ST_WIN_PICK,
   ST_QR,
-  ST_GAMEOVER
+  ST_GAMEOVER,
+  ST_ICON_PICK,
+  ST_ROLE_PICK,
+  ST_ROLE_SHOW
 };
 
 enum Winner : uint8_t {
@@ -89,6 +98,7 @@ enum OptItem : int {
   OI_WIFI,
   OI_DESC,
   OI_QR,
+  OI_SHOW_ROLE,
   OI_TO_LOBBY,
   OI_TO_SETUP,
   OI_CLOSE,
@@ -116,14 +126,24 @@ struct CustomIconDef {
 };
 
 static const CustomIconDef CUSTOM_ICONS[] = {
-    {"Stella",  "c_star"},
-    {"Cuore",   "c_heart"},
-    {"Teschio", "c_skull"},
-    {"Luna",    "c_moon"},
-    {"Corona",  "c_crown"},
-    {"Spada",   "c_sword"},
-    {"Fulmine", "c_bolt"},
-    {"Fiamma",  "c_flame"},
+    {"Stella",    "c_star"},
+    {"Cuore",     "c_heart"},
+    {"Teschio",   "c_skull"},
+    {"Luna",      "c_moon"},
+    {"Corona",    "c_crown"},
+    {"Spada",     "c_sword"},
+    {"Fulmine",   "c_bolt"},
+    {"Fiamma",    "c_flame"},
+    {"Occhio",    "c_eye"},
+    {"Pozione",   "c_potion"},
+    {"Chiave",    "c_key"},
+    {"Maschera",  "c_mask"},
+    {"Scudo",     "c_shield"},
+    {"Zampa",     "c_paw"},
+    {"Croce",     "c_cross"},
+    {"Bomba",     "c_bomb"},
+    {"Clessidra", "c_hourglass"},
+    {"Libro",     "c_book"},
 };
 static constexpr uint8_t NUM_CUSTOM_ICONS = sizeof(CUSTOM_ICONS) / sizeof(CUSTOM_ICONS[0]);
 
@@ -191,12 +211,20 @@ WebServer server(80);
 Preferences prefs;
 SaveState save;
 
+M5Canvas canvas(&M5Cardputer.Display);
+bool useCanvas = false;
+
+static LovyanGFX& gfx() {
+  return useCanvas ? static_cast<LovyanGFX&>(canvas) : static_cast<LovyanGFX&>(M5Cardputer.Display);
+}
+
 bool apRunning = false;
 bool optOpen = false;
 int optIdx = 0;
 int optScroll = 0;
 int optConfirmAction = -1;
 AppState prevPhaseBeforeQR = ST_LOBBY;
+AppState prevPhaseBeforeRole = ST_GAME;
 
 // Cursori UI
 int setupIdx = 0;
@@ -213,11 +241,18 @@ uint8_t qrMode = 0;
 
 // Inserimento nuovo ruolo custom
 String editName = "";
-uint8_t addRoleField = 0;
+uint8_t addRoleField = 0; // 0:nome 1:quando 2:fazione 3:qt 4:icona 5:salva
 uint8_t addRoleWake = W_EVERY;
 uint8_t addRoleFaction = F_VILLAGE;
 uint8_t addRoleCount = 1;
 uint8_t addRoleIcon = 0;
+uint8_t iconPickBackup = 0;
+
+// Selettore e schermata ruolo intero
+std::vector<uint8_t> presentRoles;
+int rolePickIdx = 0;
+int rolePickScroll = 0;
+uint8_t roleShowId = ROLE_VILLICO;
 
 // Ordine lista unica (indici in save.players ordinati per priorita' ruolo)
 std::vector<int> gameOrder;
@@ -226,9 +261,12 @@ std::vector<int> gameOrder;
 bool screenOff = false;
 unsigned long lastActivityMs = 0;
 unsigned long lastRefreshMs = 0;
+unsigned long lastBattMs = 0;
 int lastBatt = -2;
 int lastStations = -1;
+uint8_t lastLobbyPlayers = 255;
 uint8_t lastQrPlayers = 255;
+bool lastFlashActive = false;
 String flashMsg = "";
 unsigned long flashMsgUntilMs = 0;
 
@@ -236,7 +274,7 @@ unsigned long flashMsgUntilMs = 0;
 bool pOpt = false, pEsc = false, pUp = false, pDown = false;
 bool pLeft = false, pRight = false, pEnter = false, pTab = false;
 bool pDel = false, pPlus = false, pP = false, pQ = false, pL = false;
-bool pD = false, pC = false, pK = false, pV = false;
+bool pD = false, pC = false, pK = false, pV = false, pR = false;
 bool wakeKeyHeld = false;
 
 // ===================== HTML CAPTIVE PORTAL =====================
@@ -335,7 +373,17 @@ var ICONS = {
   c_crown: '<svg viewBox="0 0 64 64" width="66" height="66"><polygon points="8,48 12,18 24,32 32,12 40,32 52,18 56,48" fill="#facc15" stroke="#fef08a" stroke-width="2"/><rect x="8" y="48" width="48" height="8" rx="2" fill="#eab308"/></svg>',
   c_sword: '<svg viewBox="0 0 64 64" width="66" height="66"><polygon points="50,8 56,14 26,44 20,38" fill="#e2e8f0"/><line x1="14" y1="32" x2="32" y2="50" stroke="#f59e0b" stroke-width="6" stroke-linecap="round"/><line x1="22" y1="42" x2="10" y2="54" stroke="#b45309" stroke-width="6" stroke-linecap="round"/></svg>',
   c_bolt: '<svg viewBox="0 0 64 64" width="66" height="66"><polygon points="36,4 12,36 30,36 26,60 52,26 34,26" fill="#facc15" stroke="#fef9c3" stroke-width="2"/></svg>',
-  c_flame: '<svg viewBox="0 0 64 64" width="66" height="66"><path d="M32 6 C46 22 52 30 52 40 C52 51 43 58 32 58 C21 58 12 51 12 40 C12 29 22 21 32 6 Z" fill="#f97316"/><path d="M32 24 C40 33 42 38 42 44 C42 50 37 54 32 54 C27 54 22 50 22 44 C22 37 27 32 32 24 Z" fill="#fde047"/></svg>'
+  c_flame: '<svg viewBox="0 0 64 64" width="66" height="66"><path d="M32 6 C46 22 52 30 52 40 C52 51 43 58 32 58 C21 58 12 51 12 40 C12 29 22 21 32 6 Z" fill="#f97316"/><path d="M32 24 C40 33 42 38 42 44 C42 50 37 54 32 54 C27 54 22 50 22 44 C22 37 27 32 32 24 Z" fill="#fde047"/></svg>',
+  c_eye: '<svg viewBox="0 0 64 64" width="66" height="66"><path d="M6 32 Q32 8 58 32 Q32 56 6 32 Z" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/><circle cx="32" cy="32" r="11" fill="#06b6d4"/><circle cx="32" cy="32" r="5" fill="#0f172a"/><circle cx="28" cy="28" r="2.5" fill="#fff"/></svg>',
+  c_potion: '<svg viewBox="0 0 64 64" width="66" height="66"><rect x="24" y="6" width="16" height="8" rx="2" fill="#b45309"/><rect x="26" y="14" width="12" height="12" fill="#cbd5e1"/><polygon points="10,54 54,54 38,24 26,24" fill="#22c55e" stroke="#bbf7d0" stroke-width="2"/><circle cx="26" cy="44" r="3" fill="#dcfce7"/></svg>',
+  c_key: '<svg viewBox="0 0 64 64" width="66" height="66"><circle cx="20" cy="32" r="12" fill="none" stroke="#facc15" stroke-width="6"/><line x1="32" y1="32" x2="58" y2="32" stroke="#facc15" stroke-width="6" stroke-linecap="round"/><line x1="46" y1="32" x2="46" y2="43" stroke="#facc15" stroke-width="5"/><line x1="55" y1="32" x2="55" y2="46" stroke="#facc15" stroke-width="5"/></svg>',
+  c_mask: '<svg viewBox="0 0 64 64" width="66" height="66"><path d="M12 12 H52 V34 C52 46 42 54 32 58 C22 54 12 46 12 34 Z" fill="#c026d3" stroke="#f5d0fe" stroke-width="2"/><ellipse cx="23" cy="28" rx="5" ry="4" fill="#0b1120"/><ellipse cx="41" cy="28" rx="5" ry="4" fill="#0b1120"/><path d="M22 44 Q32 50 42 44" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round"/></svg>',
+  c_shield: '<svg viewBox="0 0 64 64" width="66" height="66"><path d="M32 6 L54 14 V32 C54 46 43 55 32 59 C21 55 10 46 10 32 V14 Z" fill="#cbd5e1"/><path d="M32 12 L48 18 V32 C48 43 40 50 32 53 C24 50 16 43 16 32 V18 Z" fill="#2563eb"/></svg>',
+  c_paw: '<svg viewBox="0 0 64 64" width="66" height="66"><ellipse cx="32" cy="42" rx="14" ry="12" fill="#f97316"/><circle cx="15" cy="26" r="6" fill="#f97316"/><circle cx="26" cy="16" r="6" fill="#f97316"/><circle cx="38" cy="16" r="6" fill="#f97316"/><circle cx="49" cy="26" r="6" fill="#f97316"/></svg>',
+  c_cross: '<svg viewBox="0 0 64 64" width="66" height="66"><rect x="24" y="6" width="16" height="52" rx="3" fill="#eab308" stroke="#fef08a" stroke-width="2"/><rect x="10" y="20" width="44" height="16" rx="3" fill="#eab308" stroke="#fef08a" stroke-width="2"/></svg>',
+  c_bomb: '<svg viewBox="0 0 64 64" width="66" height="66"><circle cx="28" cy="38" r="18" fill="#334155" stroke="#94a3b8" stroke-width="3"/><rect x="22" y="16" width="12" height="7" rx="2" fill="#cbd5e1"/><path d="M30 16 Q42 6 50 14" stroke="#b45309" stroke-width="4" fill="none"/><circle cx="52" cy="14" r="6" fill="#f97316"/><circle cx="52" cy="14" r="3" fill="#fde047"/></svg>',
+  c_hourglass: '<svg viewBox="0 0 64 64" width="66" height="66"><rect x="12" y="6" width="40" height="8" rx="2" fill="#b45309"/><rect x="12" y="50" width="40" height="8" rx="2" fill="#b45309"/><polygon points="16,14 48,14 32,32" fill="#7dd3fc"/><polygon points="32,32 16,50 48,50" fill="#7dd3fc"/><polygon points="20,50 44,50 32,38" fill="#fde047"/><rect x="27" y="19" width="10" height="6" fill="#fde047"/></svg>',
+  c_book: '<svg viewBox="0 0 64 64" width="66" height="66"><rect x="12" y="8" width="40" height="48" rx="4" fill="#1d4ed8"/><rect x="12" y="8" width="9" height="48" rx="2" fill="#38bdf8"/><rect x="21" y="48" width="31" height="8" fill="#f8fafc"/><rect x="26" y="20" width="18" height="4" fill="#facc15"/><rect x="26" y="30" width="14" height="4" fill="#facc15"/></svg>'
 };
 
 var pollTimer = null;
@@ -546,6 +594,10 @@ static void beep(uint16_t freq, uint16_t durMs) {
   M5Cardputer.Speaker.tone(freq, durMs);
 }
 
+static bool isFlashActive() {
+  return flashMsg.length() > 0 && (long)(millis() - flashMsgUntilMs) < 0;
+}
+
 static void showFlash(const char* msg, uint32_t ms = 1800) {
   flashMsg = msg;
   flashMsgUntilMs = millis() + ms;
@@ -633,6 +685,7 @@ static void updateLed() {
   }
   uint8_t p = save.phase;
   if (p == ST_QR) p = prevPhaseBeforeQR;
+  else if (p == ST_ROLE_PICK || p == ST_ROLE_SHOW) p = prevPhaseBeforeRole;
 
   switch (p) {
     case ST_LOBBY:        setRgbLed(0, 120, 0);   break;
@@ -730,16 +783,16 @@ static bool isEveryNightRole(uint8_t id) {
 static int roleSortOrder(uint8_t id) {
   // 0..199: ruoli chiamati OGNI NOTTE (ciano)
   switch (id) {
-    case ROLE_LUPO:       return 10;  // Primi in assoluto
-    case ROLE_BAMBINA:    return 20;  // Subito dopo i Lupi
+    case ROLE_LUPO:       return 10;
+    case ROLE_BAMBINA:    return 20;
     case ROLE_GUARDIA:    return 30;
     case ROLE_VEGGENTE:   return 40;
     case ROLE_STREGA:     return 50;
     // 200..: solo Notte 1 / passivi (oro)
-    case ROLE_CUPIDO:     return 200; // Solo Notte 1
-    case ROLE_CACCIATORE: return 220; // Passivo
-    case ROLE_GUFO:       return 230; // Stesso gruppo/colore dei passivi
-    case ROLE_VILLICO:    return 290; // In fondo
+    case ROLE_CUPIDO:     return 200;
+    case ROLE_CACCIATORE: return 220;
+    case ROLE_GUFO:       return 230;
+    case ROLE_VILLICO:    return 290;
     default:
       if (isCustomRole(id)) {
         uint8_t ci = id - ROLE_CUSTOM_BASE;
@@ -871,6 +924,38 @@ static void buildGameOrder() {
   }
   std::stable_sort(gameOrder.begin(), gameOrder.end(), [](int a, int b) {
     return roleSortOrder(save.players[a].roleId) < roleSortOrder(save.players[b].roleId);
+  });
+}
+
+static void addUniqueRole(uint8_t rId) {
+  for (uint8_t existing : presentRoles) {
+    if (existing == rId) return;
+  }
+  presentRoles.push_back(rId);
+}
+
+static void buildPresentRoles() {
+  presentRoles.clear();
+  if (save.assigned && save.playerCount > 0) {
+    for (uint8_t i = 0; i < save.playerCount; ++i) {
+      addUniqueRole(save.players[i].roleId);
+    }
+  } else {
+    if (save.lupiCount > 0) addUniqueRole(ROLE_LUPO);
+    if (save.veggenteCount > 0) addUniqueRole(ROLE_VEGGENTE);
+    if (save.guardiaCount > 0) addUniqueRole(ROLE_GUARDIA);
+    if (save.cacciatoreCount > 0) addUniqueRole(ROLE_CACCIATORE);
+    if (save.stregaCount > 0) addUniqueRole(ROLE_STREGA);
+    if (save.bambinaCount > 0) addUniqueRole(ROLE_BAMBINA);
+    if (save.cupidoCount > 0) addUniqueRole(ROLE_CUPIDO);
+    if (save.gufoCount > 0) addUniqueRole(ROLE_GUFO);
+    for (uint8_t c = 0; c < save.customCount; ++c) {
+      if (save.customRoles[c].count > 0) addUniqueRole((uint8_t)(ROLE_CUSTOM_BASE + c));
+    }
+    addUniqueRole(ROLE_VILLICO);
+  }
+  std::sort(presentRoles.begin(), presentRoles.end(), [](uint8_t a, uint8_t b) {
+    return roleSortOrder(a) < roleSortOrder(b);
   });
 }
 
@@ -1135,14 +1220,14 @@ static void stopWiFiAP() {
 }
 
 static void syncWiFiForPhase() {
-  if (save.phase == ST_SETUP || save.phase == ST_ADD_ROLE || !save.wifiEnabled) {
+  if (save.phase == ST_SETUP || save.phase == ST_ADD_ROLE || save.phase == ST_ICON_PICK || !save.wifiEnabled) {
     stopWiFiAP();
   } else {
     startWiFiAP();
   }
 }
 
-// ===================== GRAFICA & ICONE =====================
+// ===================== GRAFICA & ICONE SCALABILI =====================
 static int readBatteryPct() {
   int b = M5.Power.getBatteryLevel();
   if (b > 100) b = 100;
@@ -1150,132 +1235,256 @@ static int readBatteryPct() {
   return b;
 }
 
-static void drawCustomIconByIdx(int x, int y, uint8_t iconIdx, uint16_t bg) {
-  auto& d = M5Cardputer.Display;
+static bool pollBattery() {
+  int b = readBatteryPct();
+  if (lastBatt == -2) {
+    lastBatt = b;
+    return true;
+  }
+  if (b < 0) {
+    if (lastBatt != -1) {
+      lastBatt = -1;
+      return true;
+    }
+    return false;
+  }
+  if (lastBatt < 0 || (b - lastBatt >= 2) || (lastBatt - b >= 2) || (b == 0 && lastBatt != 0)) {
+    lastBatt = b;
+    return true;
+  }
+  return false;
+}
+
+struct IconPainter {
+  LovyanGFX& d;
+  int ox, oy, s;
+
+  void rect(int x, int y, int w, int h, uint16_t col) {
+    d.fillRect(ox + x * s, oy + y * s, w * s, h * s, col);
+  }
+  void circ(int cx, int cy, int r, uint16_t col) {
+    d.fillCircle(ox + cx * s, oy + cy * s, r * s, col);
+  }
+  void dcirc(int cx, int cy, int r, uint16_t col) {
+    if (s <= 1) {
+      d.drawCircle(ox + cx, oy + cy, r, col);
+    } else {
+      for (int i = 0; i < s; ++i) {
+        if (r * s - i > 0) d.drawCircle(ox + cx * s, oy + cy * s, r * s - i, col);
+      }
+    }
+  }
+  void tri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t col) {
+    d.fillTriangle(ox + x0 * s, oy + y0 * s, ox + x1 * s, oy + y1 * s, ox + x2 * s, oy + y2 * s, col);
+  }
+  void vline(int x, int y, int h, uint16_t col) {
+    d.fillRect(ox + x * s, oy + y * s, s, h * s, col);
+  }
+  void hline(int x, int y, int w, uint16_t col) {
+    d.fillRect(ox + x * s, oy + y * s, w * s, s, col);
+  }
+  void line(int x0, int y0, int x1, int y1, uint16_t col) {
+    if (s <= 1) {
+      d.drawLine(ox + x0, oy + y0, ox + x1, oy + y1, col);
+    } else {
+      for (int dy = 0; dy < s; ++dy) {
+        d.drawLine(ox + x0 * s, oy + y0 * s + dy, ox + x1 * s, oy + y1 * s + dy, col);
+      }
+    }
+  }
+};
+
+static void drawCustomIconByIdx(int x, int y, uint8_t iconIdx, uint16_t bg, int scale = 1) {
+  IconPainter p{gfx(), x, y, scale};
   switch (iconIdx % NUM_CUSTOM_ICONS) {
-    case 0:
-      d.fillTriangle(x + 7, y + 0, x + 2, y + 9, x + 12, y + 9, TFT_YELLOW);
-      d.fillTriangle(x + 7, y + 13, x + 2, y + 4, x + 12, y + 4, TFT_YELLOW);
+    case 0: // Stella
+      p.tri(7, 0, 2, 9, 12, 9, TFT_YELLOW);
+      p.tri(7, 13, 2, 4, 12, 4, TFT_YELLOW);
       break;
-    case 1:
-      d.fillCircle(x + 4, y + 5, 3, COL_PINK);
-      d.fillCircle(x + 10, y + 5, 3, COL_PINK);
-      d.fillTriangle(x + 1, y + 6, x + 13, y + 6, x + 7, y + 13, COL_PINK);
+    case 1: // Cuore
+      p.circ(4, 5, 3, COL_PINK);
+      p.circ(10, 5, 3, COL_PINK);
+      p.tri(1, 6, 13, 6, 7, 13, COL_PINK);
       break;
-    case 2:
-      d.fillCircle(x + 7, y + 5, 4, TFT_WHITE);
-      d.fillRect(x + 4, y + 9, 6, 3, TFT_WHITE);
-      d.fillRect(x + 4, y + 4, 2, 2, TFT_BLACK);
-      d.fillRect(x + 8, y + 4, 2, 2, TFT_BLACK);
-      d.drawFastVLine(x + 6, y + 10, 2, TFT_BLACK);
-      d.drawFastVLine(x + 8, y + 10, 2, TFT_BLACK);
+    case 2: // Teschio
+      p.circ(7, 5, 4, TFT_WHITE);
+      p.rect(4, 9, 6, 3, TFT_WHITE);
+      p.rect(4, 4, 2, 2, TFT_BLACK);
+      p.rect(8, 4, 2, 2, TFT_BLACK);
+      p.vline(6, 10, 2, TFT_BLACK);
+      p.vline(8, 10, 2, TFT_BLACK);
       break;
-    case 3:
-      d.fillCircle(x + 7, y + 7, 5, COL_SKY);
-      d.fillCircle(x + 9, y + 5, 4, bg);
+    case 3: // Luna
+      p.circ(7, 7, 5, COL_SKY);
+      p.circ(9, 5, 4, bg);
       break;
-    case 4:
-      d.fillRect(x + 2, y + 9, 10, 3, COL_GOLD);
-      d.fillTriangle(x + 2, y + 9, x + 2, y + 4, x + 5, y + 9, COL_GOLD);
-      d.fillTriangle(x + 5, y + 9, x + 7, y + 2, x + 9, y + 9, COL_GOLD);
-      d.fillTriangle(x + 9, y + 9, x + 12, y + 4, x + 12, y + 9, COL_GOLD);
+    case 4: // Corona
+      p.rect(2, 9, 10, 3, COL_GOLD);
+      p.tri(2, 9, 2, 4, 5, 9, COL_GOLD);
+      p.tri(5, 9, 7, 2, 9, 9, COL_GOLD);
+      p.tri(9, 9, 12, 4, 12, 9, COL_GOLD);
       break;
-    case 5:
-      d.drawLine(x + 11, y + 1, x + 3, y + 9, TFT_LIGHTGREY);
-      d.drawLine(x + 12, y + 2, x + 4, y + 10, TFT_WHITE);
-      d.drawLine(x + 2, y + 7, x + 7, y + 12, TFT_ORANGE);
-      d.drawLine(x + 4, y + 10, x + 2, y + 12, TFT_ORANGE);
+    case 5: // Spada
+      p.line(11, 1, 3, 9, TFT_LIGHTGREY);
+      p.line(12, 2, 4, 10, TFT_WHITE);
+      p.line(2, 7, 7, 12, TFT_ORANGE);
+      p.line(4, 10, 2, 12, TFT_ORANGE);
       break;
-    case 6:
-      d.fillTriangle(x + 8, y + 0, x + 2, y + 7, x + 7, y + 7, TFT_YELLOW);
-      d.fillTriangle(x + 6, y + 6, x + 12, y + 6, x + 5, y + 13, TFT_YELLOW);
+    case 6: // Fulmine
+      p.tri(8, 0, 2, 7, 7, 7, TFT_YELLOW);
+      p.tri(6, 6, 12, 6, 5, 13, TFT_YELLOW);
       break;
-    case 7:
+    case 7: // Fiamma
+      p.circ(7, 9, 4, TFT_ORANGE);
+      p.tri(3, 8, 11, 8, 7, 1, TFT_ORANGE);
+      p.circ(7, 10, 2, TFT_YELLOW);
+      break;
+    case 8: // Occhio
+      p.tri(0, 7, 7, 2, 7, 12, TFT_WHITE);
+      p.tri(13, 7, 7, 2, 7, 12, TFT_WHITE);
+      p.circ(7, 7, 3, TFT_CYAN);
+      p.rect(6, 6, 2, 2, TFT_BLACK);
+      break;
+    case 9: // Pozione
+      p.rect(5, 1, 4, 2, COL_CORK);
+      p.rect(6, 3, 2, 3, TFT_LIGHTGREY);
+      p.tri(2, 12, 12, 12, 7, 5, TFT_GREEN);
+      p.rect(3, 10, 8, 3, TFT_GREEN);
+      p.rect(5, 8, 1, 2, TFT_WHITE);
+      break;
+    case 10: // Chiave
+      p.circ(4, 7, 3, COL_GOLD);
+      p.circ(4, 7, 1, bg);
+      p.rect(7, 6, 6, 2, COL_GOLD);
+      p.rect(10, 8, 1, 2, COL_GOLD);
+      p.rect(12, 8, 1, 3, COL_GOLD);
+      break;
+    case 11: // Maschera
+      p.rect(2, 3, 10, 6, TFT_MAGENTA);
+      p.tri(2, 9, 11, 9, 7, 13, TFT_MAGENTA);
+      p.rect(4, 5, 2, 2, bg);
+      p.rect(8, 5, 2, 2, bg);
+      p.hline(5, 10, 4, TFT_WHITE);
+      break;
+    case 12: // Scudo
+      p.rect(2, 1, 10, 7, TFT_LIGHTGREY);
+      p.tri(2, 8, 11, 8, 7, 13, TFT_LIGHTGREY);
+      p.rect(4, 3, 6, 5, TFT_BLUE);
+      p.tri(4, 8, 9, 8, 7, 11, TFT_BLUE);
+      break;
+    case 13: // Zampa
+      p.circ(7, 9, 3, TFT_ORANGE);
+      p.circ(3, 5, 1, TFT_ORANGE);
+      p.circ(6, 3, 1, TFT_ORANGE);
+      p.circ(9, 3, 1, TFT_ORANGE);
+      p.circ(11, 6, 1, TFT_ORANGE);
+      break;
+    case 14: // Croce
+      p.rect(5, 1, 4, 12, COL_GOLD);
+      p.rect(2, 4, 10, 4, COL_GOLD);
+      p.rect(6, 2, 2, 10, TFT_YELLOW);
+      break;
+    case 15: // Bomba
+      p.circ(6, 8, 4, 0x4208);
+      p.dcirc(6, 8, 4, TFT_LIGHTGREY);
+      p.rect(5, 3, 3, 2, TFT_LIGHTGREY);
+      p.line(7, 3, 10, 1, COL_CORK);
+      p.circ(11, 2, 2, TFT_ORANGE);
+      p.rect(11, 1, 1, 1, TFT_YELLOW);
+      p.rect(4, 6, 1, 1, TFT_WHITE);
+      break;
+    case 16: // Clessidra
+      p.rect(2, 1, 10, 2, COL_CORK);
+      p.rect(2, 11, 10, 2, COL_CORK);
+      p.tri(3, 3, 11, 3, 7, 7, COL_SKY);
+      p.tri(7, 7, 3, 11, 11, 11, COL_SKY);
+      p.tri(4, 11, 10, 11, 7, 8, TFT_YELLOW);
+      p.rect(6, 4, 2, 2, TFT_YELLOW);
+      break;
+    case 17: // Libro
     default:
-      d.fillCircle(x + 7, y + 9, 4, TFT_ORANGE);
-      d.fillTriangle(x + 3, y + 8, x + 11, y + 8, x + 7, y + 1, TFT_ORANGE);
-      d.fillCircle(x + 7, y + 10, 2, TFT_YELLOW);
+      p.rect(2, 1, 10, 12, TFT_BLUE);
+      p.rect(2, 1, 2, 12, COL_SKY);
+      p.rect(4, 11, 8, 2, TFT_WHITE);
+      p.rect(5, 4, 5, 1, COL_GOLD);
+      p.rect(5, 7, 4, 1, COL_GOLD);
       break;
   }
 }
 
-static void drawRoleIcon(int x, int y, uint8_t roleId, uint16_t bg = TFT_BLACK) {
-  auto& d = M5Cardputer.Display;
+static void drawRoleIcon(int x, int y, uint8_t roleId, uint16_t bg = TFT_BLACK, int scale = 1) {
+  IconPainter p{gfx(), x, y, scale};
   switch (roleId) {
     case ROLE_LUPO:
-      d.fillTriangle(x + 1, y + 0, x + 5, y + 5, x + 1, y + 7, TFT_RED);
-      d.fillTriangle(x + 12, y + 0, x + 8, y + 5, x + 12, y + 7, TFT_RED);
-      d.fillRect(x + 2, y + 5, 10, 6, TFT_RED);
-      d.fillTriangle(x + 2, y + 11, x + 11, y + 11, x + 7, y + 13, TFT_RED);
-      d.fillRect(x + 4, y + 7, 2, 2, TFT_YELLOW);
-      d.fillRect(x + 8, y + 7, 2, 2, TFT_YELLOW);
+      p.tri(1, 0, 5, 5, 1, 7, TFT_RED);
+      p.tri(12, 0, 8, 5, 12, 7, TFT_RED);
+      p.rect(2, 5, 10, 6, TFT_RED);
+      p.tri(2, 11, 12, 11, 7, 13, TFT_RED);
+      p.rect(4, 7, 2, 2, TFT_YELLOW);
+      p.rect(8, 7, 2, 2, TFT_YELLOW);
       break;
     case ROLE_VEGGENTE:
-      d.fillCircle(x + 7, y + 6, 5, TFT_CYAN);
-      d.fillRect(x + 5, y + 3, 2, 2, TFT_WHITE);
-      d.fillRect(x + 3, y + 11, 8, 2, TFT_LIGHTGREY);
+      p.circ(7, 6, 5, TFT_CYAN);
+      p.rect(5, 3, 2, 2, TFT_WHITE);
+      p.rect(3, 11, 8, 2, TFT_LIGHTGREY);
       break;
     case ROLE_GUARDIA:
-      d.fillRect(x + 2, y + 1, 10, 7, TFT_BLUE);
-      d.fillTriangle(x + 2, y + 8, x + 11, y + 8, x + 7, y + 13, TFT_BLUE);
-      d.drawFastVLine(x + 7, y + 3, 8, TFT_WHITE);
-      d.drawFastHLine(x + 4, y + 6, 7, TFT_WHITE);
+      p.rect(2, 1, 10, 7, TFT_BLUE);
+      p.tri(2, 8, 12, 8, 7, 13, TFT_BLUE);
+      p.vline(7, 3, 8, TFT_WHITE);
+      p.hline(4, 6, 7, TFT_WHITE);
       break;
     case ROLE_CACCIATORE:
-      d.drawCircle(x + 7, y + 7, 5, TFT_ORANGE);
-      d.drawFastVLine(x + 7, y + 0, 14, TFT_ORANGE);
-      d.drawFastHLine(x + 0, y + 7, 14, TFT_ORANGE);
-      d.fillRect(x + 6, y + 6, 2, 2, TFT_WHITE);
+      p.dcirc(7, 7, 5, TFT_ORANGE);
+      p.vline(7, 0, 14, TFT_ORANGE);
+      p.hline(0, 7, 14, TFT_ORANGE);
+      p.rect(6, 6, 2, 2, TFT_WHITE);
       break;
     case ROLE_STREGA:
-      d.fillRect(x + 5, y + 1, 4, 2, COL_CORK);
-      d.fillRect(x + 6, y + 3, 2, 2, TFT_LIGHTGREY);
-      d.fillCircle(x + 7, y + 9, 4, TFT_MAGENTA);
-      d.fillRect(x + 5, y + 8, 2, 2, TFT_WHITE);
+      p.rect(5, 1, 4, 2, COL_CORK);
+      p.rect(6, 3, 2, 2, TFT_LIGHTGREY);
+      p.circ(7, 9, 4, TFT_MAGENTA);
+      p.rect(5, 8, 2, 2, TFT_WHITE);
       break;
     case ROLE_BAMBINA:
-      d.fillTriangle(x + 1, y + 3, x + 7, y + 7, x + 1, y + 11, COL_PINK);
-      d.fillTriangle(x + 13, y + 3, x + 7, y + 7, x + 13, y + 11, COL_PINK);
-      d.fillCircle(x + 7, y + 7, 2, TFT_WHITE);
+      p.tri(1, 3, 7, 7, 1, 11, COL_PINK);
+      p.tri(13, 3, 7, 7, 13, 11, COL_PINK);
+      p.circ(7, 7, 2, TFT_WHITE);
       break;
     case ROLE_CUPIDO:
-      d.fillCircle(x + 4, y + 5, 3, COL_PINK);
-      d.fillCircle(x + 10, y + 5, 3, COL_PINK);
-      d.fillTriangle(x + 1, y + 6, x + 13, y + 6, x + 7, y + 13, COL_PINK);
-      d.drawLine(x + 2, y + 12, x + 12, y + 2, TFT_YELLOW);
+      p.circ(4, 5, 3, COL_PINK);
+      p.circ(10, 5, 3, COL_PINK);
+      p.tri(1, 6, 13, 6, 7, 13, COL_PINK);
+      p.line(2, 12, 12, 2, TFT_YELLOW);
       break;
     case ROLE_GUFO:
-      // Ciuffi orecchie gufo
-      d.fillTriangle(x + 1, y + 4, x + 2, y + 0, x + 5, y + 3, COL_CORK);
-      d.fillTriangle(x + 12, y + 4, x + 11, y + 0, x + 8, y + 3, COL_CORK);
-      // Testa e corpo
-      d.fillRect(x + 2, y + 3, 10, 6, COL_CORK);
-      d.fillCircle(x + 7, y + 8, 5, COL_CORK);
-      // Occhi gialli grandi con pupille nere
-      d.fillCircle(x + 4, y + 6, 2, TFT_YELLOW);
-      d.fillCircle(x + 10, y + 6, 2, TFT_YELLOW);
-      d.fillRect(x + 4, y + 6, 1, 1, TFT_BLACK);
-      d.fillRect(x + 9, y + 6, 1, 1, TFT_BLACK);
-      // Becco arancione
-      d.fillTriangle(x + 6, y + 8, x + 8, y + 8, x + 7, y + 11, TFT_ORANGE);
+      p.tri(1, 4, 2, 0, 5, 3, COL_CORK);
+      p.tri(12, 4, 11, 0, 8, 3, COL_CORK);
+      p.rect(2, 3, 10, 6, COL_CORK);
+      p.circ(7, 8, 5, COL_CORK);
+      p.circ(4, 6, 2, TFT_YELLOW);
+      p.circ(10, 6, 2, TFT_YELLOW);
+      p.rect(4, 6, 1, 1, TFT_BLACK);
+      p.rect(9, 6, 1, 1, TFT_BLACK);
+      p.tri(6, 8, 8, 8, 7, 11, TFT_ORANGE);
       break;
     case ROLE_VILLICO:
-      d.fillTriangle(x + 1, y + 6, x + 7, y + 1, x + 13, y + 6, TFT_GREEN);
-      d.fillRect(x + 3, y + 6, 8, 7, TFT_DARKGREEN);
-      d.fillRect(x + 6, y + 9, 2, 4, TFT_BLACK);
+      p.tri(1, 6, 7, 1, 13, 6, TFT_GREEN);
+      p.rect(3, 6, 8, 7, TFT_DARKGREEN);
+      p.rect(6, 9, 2, 4, TFT_BLACK);
       break;
     default:
       if (isCustomRole(roleId)) {
-        drawCustomIconByIdx(x, y, save.customRoles[roleId - ROLE_CUSTOM_BASE].iconIdx, bg);
+        drawCustomIconByIdx(x, y, save.customRoles[roleId - ROLE_CUSTOM_BASE].iconIdx, bg, scale);
       } else {
-        drawCustomIconByIdx(x, y, 0, bg);
+        drawCustomIconByIdx(x, y, 0, bg, scale);
       }
       break;
   }
 }
 
 static void drawHeader(const char* title, uint16_t bg, int batt) {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillRect(0, 0, 240, 19, bg);
   d.setTextSize(1);
   d.setTextColor(TFT_WHITE, bg);
@@ -1287,10 +1496,10 @@ static void drawHeader(const char* title, uint16_t bg, int batt) {
 }
 
 static void drawFooter(const char* line1, const char* line2 = nullptr) {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.drawFastHLine(0, 111, 240, TFT_DARKGREY);
   d.setTextSize(1);
-  if (flashMsg.length() > 0 && (long)(millis() - flashMsgUntilMs) < 0) {
+  if (isFlashActive()) {
     d.setTextColor(TFT_YELLOW, TFT_BLACK);
     d.setCursor(4, 116);
     d.print(flashMsg);
@@ -1310,7 +1519,7 @@ static void drawFooter(const char* line1, const char* line2 = nullptr) {
 
 static void drawScrollbar(int topY, int trackH, int total, int visible, int scroll) {
   if (total <= visible) return;
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   int maxScroll = total - visible;
   d.fillRect(236, topY, 2, trackH, 0x2104);
   int thumbH = (trackH * visible) / total;
@@ -1329,13 +1538,12 @@ static int setupRowCount() {
 }
 
 static void drawPlayerRow(int y, int pIdx, bool sel) {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   const Player& p = save.players[pIdx];
   uint16_t bg = sel ? COL_SELECT : TFT_BLACK;
   bool everyNight = isEveryNightRole(p.roleId);
   uint16_t groupCol = everyNight ? TFT_CYAN : COL_GOLD;
 
-  // Barra laterale 2px col colore del gruppo (resta leggibile anche da morti)
   d.fillRect(1, y, 2, 14, groupCol);
   d.fillRect(3, y, 231, 14, bg);
   drawRoleIcon(5, y, p.roleId, bg);
@@ -1383,7 +1591,7 @@ static void drawPlayerRow(int y, int pIdx, bool sel) {
 }
 
 static void drawOptions() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   char hdr[28];
   snprintf(hdr, sizeof(hdr), "OPZIONI %d/%d", optIdx + 1, OI_COUNT);
@@ -1402,6 +1610,7 @@ static void drawOptions() {
       "WiFi AP",
       "Desc. su tel",
       "Mostra QR",
+      "Mostra ruolo",
       "Nuova Lobby",
       "Torna Setup",
       "Chiudi menu"
@@ -1422,21 +1631,22 @@ static void drawOptions() {
 
     String val;
     switch (i) {
-      case OI_BRIGHT:  val = "< " + String((int)save.brightPct) + "% >"; break;
-      case OI_VOLUME:  val = save.volPct == 0 ? "< MUTO >" : ("< " + String((int)save.volPct) + "% >"); break;
-      case OI_TIMEOUT: val = String("< ") + SCREEN_TIMEOUTS[save.timeoutIdx].label + " >"; break;
-      case OI_ROT:     val = "< " + String((int)save.displayRot) + " >"; break;
-      case OI_LED:     val = String("< ") + (save.ledEnabled ? "ON" : "OFF") + " >"; break;
-      case OI_WIFI:    val = String("< ") + (save.wifiEnabled ? "ON" : "OFF") + " >"; break;
-      case OI_DESC:    val = String("< ") + (save.showDesc ? "ON" : "OFF") + " >"; break;
-      case OI_QR:      val = "[Ent: QR]"; break;
+      case OI_BRIGHT:    val = "< " + String((int)save.brightPct) + "% >"; break;
+      case OI_VOLUME:    val = save.volPct == 0 ? "< MUTO >" : ("< " + String((int)save.volPct) + "% >"); break;
+      case OI_TIMEOUT:   val = String("< ") + SCREEN_TIMEOUTS[save.timeoutIdx].label + " >"; break;
+      case OI_ROT:       val = "< " + String((int)save.displayRot) + " >"; break;
+      case OI_LED:       val = String("< ") + (save.ledEnabled ? "ON" : "OFF") + " >"; break;
+      case OI_WIFI:      val = String("< ") + (save.wifiEnabled ? "ON" : "OFF") + " >"; break;
+      case OI_DESC:      val = String("< ") + (save.showDesc ? "ON" : "OFF") + " >"; break;
+      case OI_QR:        val = "[Ent: QR]"; break;
+      case OI_SHOW_ROLE: val = "[Ent: Apri]"; break;
       case OI_TO_LOBBY:
         val = (optConfirmAction == OI_TO_LOBBY) ? "[Ent: SICURO?]" : "[Ent: Reset]";
         break;
       case OI_TO_SETUP:
         val = (optConfirmAction == OI_TO_SETUP) ? "[Ent: SICURO?]" : "[Ent: Setup]";
         break;
-      case OI_CLOSE:   val = "[Opt/Esc]"; break;
+      case OI_CLOSE:     val = "[Opt/Esc]"; break;
     }
     d.setTextColor(sel ? TFT_YELLOW : TFT_GREENYELLOW, bg);
     d.setCursor(116, y + 3);
@@ -1447,7 +1657,7 @@ static void drawOptions() {
 }
 
 static void drawSetup() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   drawHeader("LUPUS SETUP", COL_HDR_SETUP, lastBatt);
 
@@ -1518,47 +1728,209 @@ static void drawSetup() {
 }
 
 static void drawAddRole() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   drawHeader("NUOVO RUOLO EXTRA", COL_HDR_SETUP, lastBatt);
   d.setTextSize(1);
 
   d.setTextColor(addRoleField == 0 ? TFT_YELLOW : TFT_LIGHTGREY, TFT_BLACK);
-  d.setCursor(6, 22);
+  d.setCursor(6, 20);
   d.print("Nome ruolo:");
-  d.drawRect(6, 31, 228, 16, addRoleField == 0 ? TFT_YELLOW : TFT_DARKGREY);
+  d.drawRect(6, 29, 228, 14, addRoleField == 0 ? TFT_YELLOW : TFT_DARKGREY);
   d.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
-  d.setCursor(10, 35);
+  d.setCursor(10, 32);
   d.print(editName);
   if (addRoleField == 0) d.print("_");
 
   d.setTextColor(addRoleField == 1 ? TFT_YELLOW : TFT_LIGHTGREY, TFT_BLACK);
-  d.setCursor(6, 51);
+  d.setCursor(6, 46);
   d.printf("Quando:   < %s >", wakeLabel(addRoleWake));
 
   d.setTextColor(addRoleField == 2 ? TFT_YELLOW : TFT_LIGHTGREY, TFT_BLACK);
-  d.setCursor(6, 65);
+  d.setCursor(6, 58);
   d.printf("Fazione:  < %s >", factionLabel(addRoleFaction));
 
   d.setTextColor(addRoleField == 3 ? TFT_YELLOW : TFT_LIGHTGREY, TFT_BLACK);
-  d.setCursor(6, 79);
+  d.setCursor(6, 70);
   d.printf("Quantita: < %d >", (int)addRoleCount);
 
   d.setTextColor(addRoleField == 4 ? TFT_YELLOW : TFT_LIGHTGREY, TFT_BLACK);
-  d.setCursor(6, 93);
-  d.printf("Icona:    < %s >", CUSTOM_ICONS[addRoleIcon % NUM_CUSTOM_ICONS].label);
+  d.setCursor(6, 83);
+  d.printf("Icona:    %s", CUSTOM_ICONS[addRoleIcon % NUM_CUSTOM_ICONS].label);
+  d.setTextColor(addRoleField == 4 ? TFT_CYAN : TFT_DARKGREY, TFT_BLACK);
+  d.setCursor(168, 83);
+  d.print("[Grid]");
 
-  d.fillRect(194, 88, 18, 18, COL_INFO_BAR);
-  d.drawRect(194, 88, 18, 18, addRoleField == 4 ? TFT_YELLOW : TFT_DARKGREY);
-  drawCustomIconByIdx(196, 90, addRoleIcon, COL_INFO_BAR);
+  d.fillRect(212, 78, 18, 18, COL_INFO_BAR);
+  d.drawRect(212, 78, 18, 18, addRoleField == 4 ? TFT_YELLOW : TFT_DARKGREY);
+  drawCustomIconByIdx(214, 80, addRoleIcon, COL_INFO_BAR, 1);
 
-  if (addRoleField == 0) drawFooter("Scrivi nome  Tab:Av  Esc:Annulla");
-  else if (addRoleField == 4) drawFooter(",/:Icona  Ent:SALVA  Tab:Su  Esc:Ann");
+  uint16_t saveBg = (addRoleField == 5) ? COL_SELECT : 0x0260;
+  d.fillRect(6, 97, 228, 12, saveBg);
+  d.setTextColor(addRoleField == 5 ? TFT_YELLOW : TFT_GREENYELLOW, saveBg);
+  d.setCursor(64, 99);
+  d.print(">> SALVA RUOLO <<");
+
+  if (addRoleField == 0) drawFooter("Scrivi nome  Tab/Ent:Av  Esc:Ann");
+  else if (addRoleField == 4) drawFooter("Ent:Griglia  ,/:Cambia  Tab:Salva");
+  else if (addRoleField == 5) drawFooter("Ent:SALVA  Su/Giu:; .  Esc:Annulla");
   else drawFooter(",/:Cambia  Tab/Ent:Av  Esc:Ann");
 }
 
+static void drawIconPick() {
+  auto& d = gfx();
+  d.fillScreen(TFT_BLACK);
+  char hdr[28];
+  snprintf(hdr, sizeof(hdr), "GRIGLIA ICONE (%d/%d)", (int)addRoleIcon + 1, (int)NUM_CUSTOM_ICONS);
+  drawHeader(hdr, COL_HDR_SETUP, lastBatt);
+
+  const int cellW = 34;
+  const int cellH = 22;
+  const int gapX = 3;
+  const int gapY = 2;
+  const int startX = 10;
+  const int startY = 22;
+
+  for (uint8_t i = 0; i < NUM_CUSTOM_ICONS; ++i) {
+    int col = i % ICON_GRID_COLS;
+    int row = i / ICON_GRID_COLS;
+    int cx = startX + col * (cellW + gapX);
+    int cy = startY + row * (cellH + gapY);
+    bool sel = (i == addRoleIcon);
+    uint16_t bg = sel ? COL_SELECT : COL_INFO_BAR;
+
+    d.fillRect(cx, cy, cellW, cellH, bg);
+    if (sel) {
+      d.drawRect(cx, cy, cellW, cellH, TFT_YELLOW);
+      d.drawRect(cx + 1, cy + 1, cellW - 2, cellH - 2, TFT_YELLOW);
+    } else {
+      d.drawRect(cx, cy, cellW, cellH, 0x4208);
+    }
+    drawCustomIconByIdx(cx + 10, cy + 4, i, bg, 1);
+  }
+
+  d.fillRect(0, 96, 240, 14, COL_INFO_BAR);
+  d.setTextSize(1);
+  d.setTextColor(TFT_YELLOW, COL_INFO_BAR);
+  d.setCursor(4, 99);
+  String info = (editName.length() > 0 ? editName : String("Ruolo")) + " -> " +
+                CUSTOM_ICONS[addRoleIcon % NUM_CUSTOM_ICONS].label;
+  d.print(fitStr(info, 38));
+
+  drawFooter("Su/Giu:; .  Sx/Dx:, /", "Ent:Scegli icona  Esc:Annulla");
+}
+
+static void drawRolePick() {
+  auto& d = gfx();
+  d.fillScreen(TFT_BLACK);
+  int total = (int)presentRoles.size();
+  char hdr[28];
+  snprintf(hdr, sizeof(hdr), "MOSTRA RUOLO (%d)", total);
+  drawHeader(hdr, COL_HDR_WIN, lastBatt);
+
+  const int VIS = 5;
+  if (total == 0) {
+    d.setTextSize(1);
+    d.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    d.setCursor(20, 56);
+    d.print("Nessun ruolo presente.");
+    drawFooter("Esc/R: Torna indietro");
+    return;
+  }
+
+  if (rolePickIdx >= total) rolePickIdx = total - 1;
+  if (rolePickIdx < 0) rolePickIdx = 0;
+  if (rolePickIdx < rolePickScroll) rolePickScroll = rolePickIdx;
+  if (rolePickIdx >= rolePickScroll + VIS) rolePickScroll = rolePickIdx - VIS + 1;
+
+  d.setTextSize(1);
+  for (int row = 0; row < VIS; ++row) {
+    int i = rolePickScroll + row;
+    if (i >= total) break;
+    int y = 20 + row * 15;
+    uint8_t rId = presentRoles[i];
+    bool sel = (i == rolePickIdx);
+    uint16_t bg = sel ? COL_SELECT : TFT_BLACK;
+    uint8_t fac = getRoleFaction(rId);
+    uint16_t facCol = (fac == F_WOLF) ? TFT_RED : ((fac == F_NEUTRAL) ? COL_GOLD : TFT_GREEN);
+
+    d.fillRect(1, y, 2, 14, facCol);
+    d.fillRect(3, y, 231, 14, bg);
+    drawRoleIcon(6, y, rId, bg, 1);
+
+    d.setTextColor(sel ? TFT_WHITE : TFT_LIGHTGREY, bg);
+    d.setCursor(24, y + 3);
+    d.print(fitStr(String(getRoleName(rId)), 18));
+
+    d.setTextColor(facCol, bg);
+    d.setCursor(190, y + 3);
+    d.printf("[%s]", factionShort(fac));
+  }
+  drawScrollbar(20, VIS * 15, total, VIS, rolePickScroll);
+  drawFooter("Ent:MOSTRA SCHERMO INTERO", "Su/Giu:; .  Esc/R:Torna");
+}
+
+static void drawRoleShow() {
+  auto& d = gfx();
+  uint8_t fac = getRoleFaction(roleShowId);
+  uint16_t borderCol = TFT_GREEN;
+  uint16_t bg = COL_BG_VIL;
+  uint16_t pillBg = TFT_GREEN;
+  uint16_t pillTxt = TFT_BLACK;
+  const char* fTxt = "FAZIONE VILLAGGIO";
+
+  if (fac == F_WOLF) {
+    borderCol = TFT_RED;
+    bg = COL_BG_WOLF;
+    pillBg = TFT_RED;
+    pillTxt = TFT_WHITE;
+    fTxt = "FAZIONE LUPI";
+  } else if (fac == F_NEUTRAL) {
+    borderCol = COL_GOLD;
+    bg = COL_BG_NEU;
+    pillBg = COL_GOLD;
+    pillTxt = TFT_BLACK;
+    fTxt = "NEUTRO";
+  }
+
+  d.fillScreen(bg);
+  for (int i = 0; i < 4; ++i) {
+    d.drawRect(i, i, 240 - 2 * i, 135 - 2 * i, borderCol);
+  }
+
+  // Icona ingrandita 4x (56x56 px) centrata in alto
+  drawRoleIcon((240 - 56) / 2, 12, roleShowId, bg, 4);
+
+  // Nome ruolo grande centrato (si riduce se molto lungo)
+  String rName = String(getRoleName(roleShowId));
+  rName.toUpperCase();
+  int sz = (rName.length() <= 12) ? 3 : 2;
+  d.setTextSize(sz);
+  int tw = d.textWidth(rName.c_str());
+  while (tw > 222 && sz > 1) {
+    sz--;
+    d.setTextSize(sz);
+    tw = d.textWidth(rName.c_str());
+  }
+  int tx = (240 - tw) / 2;
+  int ty = (sz == 3) ? 74 : (sz == 2 ? 78 : 82);
+  d.setTextColor(TFT_WHITE, bg);
+  d.setCursor(tx, ty);
+  d.print(rName);
+
+  // Badge fazione in basso
+  d.setTextSize(1);
+  int fw = d.textWidth(fTxt);
+  int pw = fw + 20;
+  int px = (240 - pw) / 2;
+  d.fillRoundRect(px, 105, pw, 17, 6, pillBg);
+  d.setTextColor(pillTxt, pillBg);
+  d.setCursor((240 - fw) / 2, 110);
+  d.print(fTxt);
+}
+
 static void drawLobby() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   int stNum = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
   char hdr[28];
@@ -1614,10 +1986,11 @@ static void drawLobby() {
   }
 
   drawFooter("Ent:AVVIA  Q:QR  +:Agg  Del:Rim", "Esc:Setup  Opt:Opzioni");
+  lastLobbyPlayers = save.playerCount;
 }
 
 static void drawAddPlayer() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   drawHeader("AGGIUNGI GIOCATORE", COL_HDR_LOBBY, lastBatt);
   d.setTextSize(1);
@@ -1634,18 +2007,13 @@ static void drawAddPlayer() {
 }
 
 static void drawQR() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
-  // Riquadro bianco a tutta altezza per garantire quiet zone >= 4 moduli
   d.fillRect(0, 0, 134, 135, TFT_WHITE);
 
   if (qrMode == 0) {
-    // "http://192.168.4.1" (18 byte) -> Version 2 (25x25 moduli)
-    // width=124 -> moduli 4px (100x100) + margine bianco >= 17px (4.25 moduli)
     d.qrcode("http://192.168.4.1", 5, 5, 124, 2);
   } else {
-    // "WIFI:T:nopass;S:Lupus-CardputerADV;;" (36 byte) -> Version 3 (29x29 moduli)
-    // width=111 -> moduli 3px (87x87) + margine bianco >= 23px (7.6 moduli)
     d.qrcode("WIFI:T:nopass;S:Lupus-CardputerADV;;", 11, 11, 111, 3);
   }
 
@@ -1687,7 +2055,7 @@ static void drawQR() {
 }
 
 static void drawGame() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   if ((int)gameOrder.size() != (int)save.playerCount) buildGameOrder();
 
@@ -1728,7 +2096,6 @@ static void drawGame() {
     int y = 20 + row * 15;
     int pIdx = gameOrder[i];
 
-    // Riga sottile di separazione tra ruoli OGNI NOTTE (ciano) e N1/PASSIVI (oro)
     if (row > 0) {
       int prevPIdx = gameOrder[i - 1];
       if (isEveryNightRole(save.players[prevPIdx].roleId) &&
@@ -1740,7 +2107,6 @@ static void drawGame() {
   }
   drawScrollbar(20, VIS * 15, total, VIS, gameScroll);
 
-  // Barra informativa ruolo + chi lo ha
   int selPIdx = gameOrder[gameSelIdx];
   uint8_t rId = save.players[selPIdx].roleId;
   uint8_t wMode = getRoleWake(rId);
@@ -1755,14 +2121,14 @@ static void drawGame() {
   d.print(fitStr(line, 38));
 
   if (rId == ROLE_STREGA) {
-    drawFooter("Ent:Morto V:Vittoria Q:QR Opt:Opz", ",/:Poz. L:<3 D:Dif C:Cur K:Vel");
+    drawFooter("Ent:Morto R:Ruolo V:Win Q:QR Opt:Opz", ",/:Poz. L:<3 D:Dif C:Cur K:Vel");
   } else {
-    drawFooter("Ent:Morto V:Vittoria Q:QR Opt:Opz", "L:<3 D:Dif C:Cur K:Vel Su/Giu:; .");
+    drawFooter("Ent:Morto R:Ruolo V:Win Q:QR Opt:Opz", "L:<3 D:Dif C:Cur K:Vel Su/Giu:; .");
   }
 }
 
 static void drawConfirmKill() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   drawHeader("CONFERMA ELIMINAZIONE", COL_HDR_ALERT, lastBatt);
   if (killTargetIdx >= 0 && killTargetIdx < save.playerCount) {
@@ -1790,7 +2156,7 @@ static void drawConfirmKill() {
 }
 
 static void drawWinPick() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   drawHeader("INVIA VITTORIA", COL_HDR_WIN, lastBatt);
 
@@ -1821,7 +2187,7 @@ static void drawWinPick() {
 }
 
 static void drawGameOver() {
-  auto& d = M5Cardputer.Display;
+  auto& d = gfx();
   d.fillScreen(TFT_BLACK);
   if ((int)gameOrder.size() != (int)save.playerCount) buildGameOrder();
   drawHeader("FINE PARTITA", save.winner == WIN_WOLVES ? COL_HDR_ALERT : COL_HDR_WIN, lastBatt);
@@ -1858,7 +2224,7 @@ static void drawGameOver() {
     d.setCursor(12, 77);
     d.printf("Vivi: %d   Lupi vivi: %d", countAliveAll(), countAliveWolves());
     d.setCursor(12, 91);
-    d.print("V:Cambia esito  P:Ruoli  Esc:Lista");
+    d.print("V:Esito  P:Ruoli  R:Mostra  Esc:Lista");
     drawFooter("Ent:Nuova Lobby  Esc:Torna  Opt:Opz");
   } else {
     const int VIS = 5;
@@ -1877,22 +2243,37 @@ static void drawGameOver() {
 
 static void drawCurrentView() {
   if (screenOff) return;
-  lastBatt = readBatteryPct();
+  if (lastBatt == -2) lastBatt = readBatteryPct();
   lastStations = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
+  lastFlashActive = isFlashActive();
+
+  if (!useCanvas) {
+    M5Cardputer.Display.startWrite();
+  }
+
   if (optOpen) {
     drawOptions();
-    return;
+  } else {
+    switch (save.phase) {
+      case ST_SETUP:        drawSetup(); break;
+      case ST_ADD_ROLE:     drawAddRole(); break;
+      case ST_ICON_PICK:    drawIconPick(); break;
+      case ST_LOBBY:        drawLobby(); break;
+      case ST_ADD_PLAYER:   drawAddPlayer(); break;
+      case ST_GAME:         drawGame(); break;
+      case ST_CONFIRM_KILL: drawConfirmKill(); break;
+      case ST_WIN_PICK:     drawWinPick(); break;
+      case ST_QR:           drawQR(); break;
+      case ST_GAMEOVER:     drawGameOver(); break;
+      case ST_ROLE_PICK:    drawRolePick(); break;
+      case ST_ROLE_SHOW:    drawRoleShow(); break;
+    }
   }
-  switch (save.phase) {
-    case ST_SETUP:        drawSetup(); break;
-    case ST_ADD_ROLE:     drawAddRole(); break;
-    case ST_LOBBY:        drawLobby(); break;
-    case ST_ADD_PLAYER:   drawAddPlayer(); break;
-    case ST_GAME:         drawGame(); break;
-    case ST_CONFIRM_KILL: drawConfirmKill(); break;
-    case ST_WIN_PICK:     drawWinPick(); break;
-    case ST_QR:           drawQR(); break;
-    case ST_GAMEOVER:     drawGameOver(); break;
+
+  if (useCanvas) {
+    canvas.pushSprite(0, 0);
+  } else {
+    M5Cardputer.Display.endWrite();
   }
 }
 
@@ -1941,6 +2322,27 @@ static void openQRView(AppState from) {
   prevPhaseBeforeQR = from;
   qrMode = 0;
   save.phase = ST_QR;
+  updateLed();
+}
+
+static void openRolePick(AppState from, int preselectRoleId = -1) {
+  buildPresentRoles();
+  if (presentRoles.empty()) {
+    showFlash("Nessun ruolo presente!");
+    return;
+  }
+  prevPhaseBeforeRole = from;
+  rolePickIdx = 0;
+  rolePickScroll = 0;
+  if (preselectRoleId >= 0) {
+    for (int i = 0; i < (int)presentRoles.size(); ++i) {
+      if ((int)presentRoles[i] == preselectRoleId) {
+        rolePickIdx = i;
+        break;
+      }
+    }
+  }
+  save.phase = ST_ROLE_PICK;
   updateLed();
 }
 
@@ -2015,6 +2417,7 @@ static void adjustOption(int idx, int delta) {
       save.displayRot = (uint8_t)(((int)save.displayRot + delta + 4) & 3);
       save.hasSavedRot = 1;
       M5Cardputer.Display.setRotation(save.displayRot);
+      M5Cardputer.Display.fillScreen(TFT_BLACK);
       changed = true;
       break;
     case OI_LED:
@@ -2056,11 +2459,20 @@ static void toggleOrConfirmPlayer(int pIdx) {
 
 static void handleConfirmAction() {
   if (optOpen) {
+    AppState basePhase = (save.phase == ST_QR) ? prevPhaseBeforeQR :
+                         ((save.phase == ST_ROLE_PICK || save.phase == ST_ROLE_SHOW) ? prevPhaseBeforeRole : (AppState)save.phase);
     if (optIdx == OI_QR) {
       optOpen = false;
       optConfirmAction = -1;
-      AppState from = (save.phase == ST_QR) ? prevPhaseBeforeQR : (AppState)save.phase;
-      openQRView(from);
+      openQRView(basePhase);
+    } else if (optIdx == OI_SHOW_ROLE) {
+      optOpen = false;
+      optConfirmAction = -1;
+      int pre = -1;
+      if (basePhase == ST_GAME && gameSelIdx >= 0 && gameSelIdx < (int)gameOrder.size()) {
+        pre = (int)save.players[gameOrder[gameSelIdx]].roleId;
+      }
+      openRolePick(basePhase, pre);
     } else if (optIdx == OI_TO_LOBBY) {
       if (optConfirmAction == OI_TO_LOBBY) {
         optOpen = false;
@@ -2155,6 +2567,9 @@ static void handleConfirmAction() {
           return;
         }
         addRoleField++;
+      } else if (addRoleField == 4) {
+        iconPickBackup = addRoleIcon;
+        save.phase = ST_ICON_PICK;
       } else {
         editName.trim();
         if (editName.length() == 0) {
@@ -2176,6 +2591,24 @@ static void handleConfirmAction() {
         }
         save.phase = ST_SETUP;
       }
+      break;
+    }
+    case ST_ICON_PICK: {
+      addRoleField = 5;
+      save.phase = ST_ADD_ROLE;
+      break;
+    }
+    case ST_ROLE_PICK: {
+      if (rolePickIdx >= 0 && rolePickIdx < (int)presentRoles.size()) {
+        roleShowId = presentRoles[rolePickIdx];
+        save.phase = ST_ROLE_SHOW;
+        updateLed();
+      }
+      break;
+    }
+    case ST_ROLE_SHOW: {
+      save.phase = prevPhaseBeforeRole;
+      updateLed();
       break;
     }
     case ST_LOBBY: {
@@ -2329,21 +2762,33 @@ void setup() {
   M5Cardputer.Display.setTextWrap(false);
   M5Cardputer.Display.setBrightness(pctToRaw(save.brightPct));
 
+  // Framebuffer in RAM per rendering senza sfarfallio (allocato prima del Wi-Fi)
+  canvas.setColorDepth(16);
+  useCanvas = (canvas.createSprite(240, 135) != nullptr);
+  if (useCanvas) {
+    canvas.setTextWrap(false);
+  }
+
   M5Cardputer.Speaker.begin();
   M5Cardputer.Speaker.setVolume(pctToRaw(save.volPct));
 
-  if (save.phase == ST_ADD_ROLE) save.phase = ST_SETUP;
+  if (save.phase == ST_ADD_ROLE || save.phase == ST_ICON_PICK) save.phase = ST_SETUP;
   if (save.phase == ST_ADD_PLAYER || save.phase == ST_QR) save.phase = save.assigned ? ST_GAME : ST_LOBBY;
-  if (save.phase == ST_CONFIRM_KILL || save.phase == ST_WIN_PICK) save.phase = ST_GAME;
+  if (save.phase == ST_CONFIRM_KILL || save.phase == ST_WIN_PICK ||
+      save.phase == ST_ROLE_PICK || save.phase == ST_ROLE_SHOW) {
+    save.phase = save.assigned ? ST_GAME : ST_SETUP;
+  }
   if (save.assigned && (save.phase == ST_GAME || save.phase == ST_GAMEOVER)) {
     buildGameOrder();
   }
 
+  lastBatt = readBatteryPct();
   syncWiFiForPhase();
   updateLed();
   drawCurrentView();
   lastActivityMs = millis();
   lastRefreshMs = lastActivityMs;
+  lastBattMs = lastActivityMs;
 }
 
 void loop() {
@@ -2392,13 +2837,14 @@ void loop() {
     bool curC = hasKeyIn(st.word, st.hid_keys, 'c', 'C', 0x06, 0x00);
     bool curK = hasKeyIn(st.word, st.hid_keys, 'k', 'K', 0x0E, 0x00);
     bool curV = hasKeyIn(st.word, st.hid_keys, 'v', 'V', 0x19, 0x00);
+    bool curR = hasKeyIn(st.word, st.hid_keys, 'r', 'R', 0x15, 0x00);
 
     if (wakeKeyHeld) {
       if (!anyPressed) wakeKeyHeld = false;
       pOpt = curOpt; pEsc = curEsc; pUp = curUp; pDown = curDown;
       pLeft = curLeft; pRight = curRight; pEnter = curEnter; pTab = curTab;
       pDel = curDel; pPlus = curPlus; pP = curP; pQ = curQ; pL = curL;
-      pD = curD; pC = curC; pK = curK; pV = curV;
+      pD = curD; pC = curC; pK = curK; pV = curV; pR = curR;
       delay(5);
       return;
     }
@@ -2407,7 +2853,7 @@ void loop() {
       pOpt = curOpt; pEsc = curEsc; pUp = curUp; pDown = curDown;
       pLeft = curLeft; pRight = curRight; pEnter = curEnter; pTab = curTab;
       pDel = curDel; pPlus = curPlus; pP = curP; pQ = curQ; pL = curL;
-      pD = curD; pC = curC; pK = curK; pV = curV;
+      pD = curD; pC = curC; pK = curK; pV = curV; pR = curR;
       if (anyPressed) {
         wakeScreen();
         wakeKeyHeld = true;
@@ -2455,7 +2901,7 @@ void loop() {
         handleConfirmAction();
         redraw = true;
       } else if (curTab && !pTab && save.phase == ST_ADD_ROLE) {
-        addRoleField = (addRoleField + 1) % 5;
+        addRoleField = (addRoleField + 1) % 6;
         redraw = true;
       } else if (curDel && !pDel) {
         if (st.fn) editName = "";
@@ -2486,9 +2932,9 @@ void loop() {
         }
         case ST_ADD_ROLE: {
           if (curEsc && !pEsc) { save.phase = ST_SETUP; redraw = true; }
-          else if (curTab && !pTab) { addRoleField = (addRoleField + 1) % 5; redraw = true; }
-          else if (curUp && !pUp) { addRoleField = (addRoleField + 4) % 5; redraw = true; }
-          else if (curDown && !pDown) { addRoleField = (addRoleField + 1) % 5; redraw = true; }
+          else if (curTab && !pTab) { addRoleField = (addRoleField + 1) % 6; redraw = true; }
+          else if (curUp && !pUp) { addRoleField = (addRoleField + 5) % 6; redraw = true; }
+          else if (curDown && !pDown) { addRoleField = (addRoleField + 1) % 6; redraw = true; }
           else if ((curLeft && !pLeft) || (curRight && !pRight)) {
             int dlt = (curRight && !pRight) ? 1 : -1;
             if (addRoleField == 1) addRoleWake = (uint8_t)(((int)addRoleWake + dlt + 3) % 3);
@@ -2503,6 +2949,55 @@ void loop() {
             }
             redraw = true;
           } else if (curEnter && !pEnter) { handleConfirmAction(); redraw = true; }
+          break;
+        }
+        case ST_ICON_PICK: {
+          if (curEsc && !pEsc) {
+            addRoleIcon = iconPickBackup;
+            save.phase = ST_ADD_ROLE;
+            redraw = true;
+          } else if (curLeft && !pLeft) {
+            addRoleIcon = (uint8_t)(((int)addRoleIcon + NUM_CUSTOM_ICONS - 1) % NUM_CUSTOM_ICONS);
+            redraw = true;
+          } else if (curRight && !pRight) {
+            addRoleIcon = (uint8_t)(((int)addRoleIcon + 1) % NUM_CUSTOM_ICONS);
+            redraw = true;
+          } else if (curUp && !pUp) {
+            addRoleIcon = (uint8_t)(((int)addRoleIcon + NUM_CUSTOM_ICONS - ICON_GRID_COLS) % NUM_CUSTOM_ICONS);
+            redraw = true;
+          } else if (curDown && !pDown) {
+            addRoleIcon = (uint8_t)(((int)addRoleIcon + ICON_GRID_COLS) % NUM_CUSTOM_ICONS);
+            redraw = true;
+          } else if (curEnter && !pEnter) {
+            handleConfirmAction();
+            redraw = true;
+          }
+          break;
+        }
+        case ST_ROLE_PICK: {
+          int total = (int)presentRoles.size();
+          if ((curEsc && !pEsc) || (curR && !pR)) {
+            save.phase = prevPhaseBeforeRole;
+            updateLed();
+            redraw = true;
+          } else if (curUp && !pUp && total > 0) {
+            rolePickIdx = (rolePickIdx + total - 1) % total;
+            redraw = true;
+          } else if (curDown && !pDown && total > 0) {
+            rolePickIdx = (rolePickIdx + 1) % total;
+            redraw = true;
+          } else if (curEnter && !pEnter) {
+            handleConfirmAction();
+            redraw = true;
+          }
+          break;
+        }
+        case ST_ROLE_SHOW: {
+          if ((curEsc && !pEsc) || (curEnter && !pEnter) || (curR && !pR)) {
+            save.phase = prevPhaseBeforeRole;
+            updateLed();
+            redraw = true;
+          }
           break;
         }
         case ST_LOBBY: {
@@ -2567,6 +3062,9 @@ void loop() {
           } else if (curQ && !pQ) {
             openQRView(ST_GAME);
             redraw = true;
+          } else if (curR && !pR) {
+            openRolePick(ST_GAME, selPIdx >= 0 ? (int)save.players[selPIdx].roleId : -1);
+            redraw = true;
           } else if (curL && !pL && selPIdx >= 0) {
             toggleLoverAt(selPIdx);
             redraw = true;
@@ -2625,7 +3123,10 @@ void loop() {
         }
         case ST_GAMEOVER: {
           if (curP && !pP) { gameOverShowRoles = !gameOverShowRoles; redraw = true; }
-          else if (curV && !pV) {
+          else if (curR && !pR) {
+            openRolePick(ST_GAMEOVER, -1);
+            redraw = true;
+          } else if (curV && !pV) {
             winPickIdx = 0;
             save.phase = ST_WIN_PICK;
             updateLed();
@@ -2656,7 +3157,7 @@ void loop() {
     pOpt = curOpt; pEsc = curEsc; pUp = curUp; pDown = curDown;
     pLeft = curLeft; pRight = curRight; pEnter = curEnter; pTab = curTab;
     pDel = curDel; pPlus = curPlus; pP = curP; pQ = curQ; pL = curL;
-    pD = curD; pC = curC; pK = curK; pV = curV;
+    pD = curD; pC = curC; pK = curK; pV = curV; pR = curR;
 
     if (redraw) drawCurrentView();
   }
@@ -2666,14 +3167,38 @@ void loop() {
     sleepScreen();
   }
 
-  if (!screenOff && (now - lastRefreshMs >= 2000UL)) {
-    lastRefreshMs = now;
-    int b = readBatteryPct();
-    int st = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
-    if (b != lastBatt ||
-        (save.phase == ST_LOBBY) ||
-        ((save.phase == ST_GAME || save.phase == ST_GAMEOVER) && st != lastStations) ||
-        (save.phase == ST_QR && !save.assigned && save.playerCount != lastQrPlayers)) {
+  if (!screenOff) {
+    bool needRefresh = false;
+
+    if (lastFlashActive && !isFlashActive()) {
+      flashMsg = "";
+      if (save.phase != ST_ROLE_SHOW) needRefresh = true;
+    }
+
+    if (now - lastRefreshMs >= STATUS_CHECK_MS) {
+      lastRefreshMs = now;
+      if (!optOpen && save.phase == ST_LOBBY && save.playerCount != lastLobbyPlayers) {
+        needRefresh = true;
+      }
+      if (!optOpen && save.phase == ST_QR && !save.assigned && save.playerCount != lastQrPlayers) {
+        needRefresh = true;
+      }
+      int st = apRunning ? (int)WiFi.softAPgetStationNum() : 0;
+      if (!optOpen &&
+          (save.phase == ST_LOBBY || save.phase == ST_GAME || save.phase == ST_GAMEOVER) &&
+          st != lastStations) {
+        needRefresh = true;
+      }
+    }
+
+    if (now - lastBattMs >= BATT_CHECK_MS) {
+      lastBattMs = now;
+      if (pollBattery() && (optOpen || (save.phase != ST_QR && save.phase != ST_ROLE_SHOW))) {
+        needRefresh = true;
+      }
+    }
+
+    if (needRefresh) {
       drawCurrentView();
     }
   }
